@@ -1,3 +1,11 @@
+## Cámaras Toapanta PC 1.6.3
+
+- Nuevo método de conexión con Arlo coherente con la app oficial de iPhone
+  (agente y huella de conexión de iOS), probado primero.
+- Diagnóstico visible: si Arlo no conecta, el mensaje indica el resultado de
+  cada método (por ejemplo `iphone:403 · chrome:500/SSLError`) para saber si
+  es un bloqueo de Arlo o un fallo de conexión del propio equipo.
+
 ## Cámaras Toapanta PC 1.6.2
 
 ### Corrección: "La protección web de Arlo rechazó temporalmente esta PC" (403)

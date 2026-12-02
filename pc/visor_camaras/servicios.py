@@ -101,12 +101,15 @@ _TRANSIENT_MARKERS = (
 # "Chrome 133 en Linux" con huella TLS de otro Chrome: esa incoherencia hace
 # que la protección web de Arlo (Cloudflare) responda 403, sobre todo en
 # Windows 7, donde curl_cffi 0.7.4 solo imita Chrome 124.
+# El agente "arlo" es la app oficial de iPhone; la huella "safari17_2_ios" es
+# la del iPhone, así que ambos son coherentes entre sí.
 CONNECTION_STRATEGIES: Tuple[Tuple[str, str, str], ...] = (
+    ("curl_cffi", "safari17_2_ios", "arlo"),
     ("curl_cffi", "chrome", "arlo"),
-    ("curl_cffi", "safari17_0", "arlo"),
     ("cloudscraper", "", "arlo"),
     ("curl_cffi", "chrome", "linux"),
 )
+STRATEGY_NAMES = ("iphone", "chrome", "alterna", "linux")
 
 
 def _curl_cffi_available() -> bool:
@@ -131,6 +134,16 @@ def _blocked_by_web_protection(messages: List[str]) -> bool:
         marker in details
         for marker in ("403", "cloudflare", "1020", "error de conexión")
     )
+
+
+def _attempt_summary(messages: List[str]) -> str:
+    """Resumen corto de un intento: códigos HTTP y errores locales."""
+    text = " ".join(messages)
+    codes = sorted(set(re.findall(r"failed: (\d{3})", text)))
+    errors = sorted(set(re.findall(r"(?:request|body)-error=(\w+)", text)))
+    errors += sorted(set(re.findall(r"error de conexión: (\w+)", text)))
+    parts = codes + errors
+    return "/".join(parts) if parts else "sin respuesta"
 
 
 def _http_codes(messages: List[str]) -> str:
@@ -171,6 +184,11 @@ def _arlo_failure_message(
         return (
             "Arlo rechazó el código de verificación. Use solamente el código más "
             "reciente enviado para este intento."
+        )
+    if ("request-error" in details or "error de conexión" in details) and "403" not in details:
+        return (
+            "Esta PC no pudo completar la conexión segura con Arlo (el error "
+            "ocurre en el equipo antes de recibir respuesta). Se reintentará."
         )
     if "403" in details or "cloudflare" in details:
         return (
@@ -495,6 +513,7 @@ class ArloSession:
         self._original_input = builtins.input
         self.device_id = ""
         self.connection_strategy = 0
+        self.last_diagnostic = ""
 
     @property
     def connected(self) -> bool:
@@ -541,6 +560,7 @@ class ArloSession:
             raise ValueError("Falta la contraseña de Arlo.")
 
         self.stop()
+        self.last_diagnostic = ""
         status("Iniciando sesión segura en Arlo…")
 
         self._second_factor_requested = False
@@ -595,9 +615,14 @@ class ArloSession:
                     return None
 
             strategies = _ordered_strategies(preferred_strategy)
+            attempts: List[str] = []
+            all_messages: List[str] = []
             try:
                 for position, (index, strategy) in enumerate(strategies):
                     if position:
+                        name = STRATEGY_NAMES[strategies[position - 1][0]]
+                        attempts.append(f"{name}:{_attempt_summary(capture.messages)}")
+                        all_messages.extend(capture.messages)
                         status("Arlo bloqueó la conexión; probando otro método seguro…")
                         time.sleep(4)
                         capture.messages.clear()
@@ -637,6 +662,13 @@ class ArloSession:
                     self._install_input_hook(ask_second_factor)
             finally:
                 pyaarlo_cfg.platform.system = original_system
+            if strategies and not (self._arlo and self._arlo.is_connected):
+                last_name = STRATEGY_NAMES[strategies[min(position, len(strategies) - 1)][0]]
+                attempts.append(f"{last_name}:{_attempt_summary(capture.messages)}")
+                all_messages.extend(capture.messages)
+                capture.messages[:] = all_messages
+                self.last_diagnostic = " · ".join(attempts)
+                LOGGER.warning("Arlo: diagnóstico de conexión: %s", self.last_diagnostic)
         finally:
             pyaarlo_logger.removeHandler(capture)
         second_factor_requested = self._second_factor_requested
@@ -646,9 +678,8 @@ class ArloSession:
             message = _arlo_failure_message(
                 capture.messages, second_factor_requested, session_renewed
             )
-            codes = _http_codes(capture.messages)
-            if codes:
-                message += f" (código Arlo {codes})"
+            if self.last_diagnostic:
+                message += f" [Diagnóstico: {self.last_diagnostic}]"
             if not second_factor_requested and _is_transient_arlo_failure(
                 capture.messages
             ):
