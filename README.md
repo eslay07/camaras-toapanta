@@ -26,9 +26,9 @@ Actualmente el sistema trabaja con dos cámaras Arlo y una cámara IP genérica 
 
 | Componente | Versión | Estado |
 |---|---:|---|
-| Cliente para PC | 1.5.5 | Principal |
-| Cliente Android | 1.3.3 | Funcional e independiente |
-| Variante Windows 7 | 1.5.5 | Compatibilidad separada |
+| Cliente para PC (Windows 10/11 y Windows 7) | 1.6.1 | Principal |
+| Cliente Android | 1.4.0 | Funcional e independiente |
+| Windows 7 SP1 + Python 3.8.10 | 1.6.1 | Incluido en la línea principal |
 | Licencia | MIT | Activa |
 
 El código fuente público no incluye credenciales, sesiones, APK firmados, entornos virtuales ni datos reales de la red doméstica.
@@ -128,13 +128,16 @@ camaras-toapanta/
 │   ├── diagnostico_red.py
 │   ├── seguridad_casa.py
 │   ├── requirements.txt
+│   ├── requirements-py38-win7.txt
+│   ├── NOTAS_VERSION.md
 │   ├── INSTALAR_UNA_VEZ.bat
 │   ├── CAMARAS_TOAPANTA.bat
 │   ├── CAMARAS_TOAPANTA_DEMO.bat
 │   ├── DIAGNOSTICAR_RED.bat
 │   └── README.md
 │
-├── PROVENIENCIA.md
+├── .github/workflows/publicar-pc.yml
+├── PUBLICAR_ACTUALIZACIONES.md
 ├── LICENSE
 └── README.md
 ```
@@ -147,7 +150,11 @@ Los README dentro de `pc/` y `android/` contienen información específica de ca
 
 En Windows reciente se puede utilizar Python 3.10, 3.11 o 3.12.
 
-La variante preparada para Windows 7 SP1 utiliza Python 3.8.10 de 64 bits y se mantiene separada de la línea principal.
+Windows 7 SP1 utiliza Python 3.8.10 de 64 bits. Desde la versión 1.6.1 ya no es
+una rama separada: el mismo código funciona en ambos sistemas y el instalador
+elige `requirements-py38-win7.txt` (versiones fijas para Windows 7) o
+`requirements.txt` según el Python detectado. Todo el código del cliente de PC
+debe seguir siendo compatible con Python 3.8.
 
 ### Instalación automática
 
@@ -283,6 +290,7 @@ Antes de confirmar cambios del cliente de PC se puede comprobar que los módulos
 
 ```bash
 py -3.12 -m compileall .\pc
+py -3.8 -m compileall .\pc
 ```
 
 Para instalar manualmente las dependencias:
@@ -305,6 +313,12 @@ android-v1.3.3
 pc-windows7-v1.5.5
 ```
 
+A partir de 1.6.1 se publica una sola línea para PC (`pc-vX.Y.Z`, válida para
+Windows 7 y Windows 10/11) y otra para Android (`android-vX.Y.Z`). Las
+aplicaciones instaladas buscan esas etiquetas en GitHub Releases para
+actualizarse. El procedimiento está en
+[`PUBLICAR_ACTUALIZACIONES.md`](PUBLICAR_ACTUALIZACIONES.md).
+
 La rama `main` representa la línea principal del proyecto.
 
 ## Limitaciones conocidas
@@ -321,7 +335,6 @@ Cámaras Toapanta es un proyecto personal desarrollado para centralizar la visua
 
 La evolución del proyecto parte de versiones funcionales utilizadas en PC y Android. El historial público se mantiene con commits realizados en sus fechas reales y sin incorporar credenciales ni artefactos privados.
 
-Los detalles sobre la consolidación del repositorio se encuentran en [`PROVENIENCIA.md`](PROVENIENCIA.md).
 
 ## Licencia
 

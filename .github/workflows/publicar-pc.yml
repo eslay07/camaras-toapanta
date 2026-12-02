@@ -1,0 +1,56 @@
+# Publica una actualización del cliente de PC.
+# Uso: crear y subir una etiqueta "pc-vX.Y.Z" que coincida con
+# pc/visor_camaras/__init__.py. Las PC instaladas la detectan con
+# "Buscar actualización" o al abrir el visor (una vez al día).
+name: Publicar PC
+
+on:
+  push:
+    tags:
+      - "pc-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  verificar:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        # 3.8 = Windows 7 SP1 (Python 3.8.10); 3.12 = Windows 10/11.
+        python: ["3.8", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compilar módulos
+        run: python -m compileall -q pc
+      - name: Comprobar versión y etiqueta
+        run: |
+          VERSION=$(python -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('pc/visor_camaras/__init__.py',encoding='utf-8').read()).group(1))")
+          test "pc-v$VERSION" = "${GITHUB_REF_NAME}" || { echo "La etiqueta ${GITHUB_REF_NAME} no coincide con la versión $VERSION"; exit 1; }
+
+  publicar:
+    needs: verificar
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Empaquetar carpeta pc
+        run: |
+          VERSION="${GITHUB_REF_NAME#pc-v}"
+          NAME="Camaras_Toapanta_PC_v${VERSION}.zip"
+          cd pc
+          zip -r "../${NAME}" . -x ".venv/*" "*__pycache__*" "*.pyc" "*.log"
+          echo "ZIP_NAME=${NAME}" >> "$GITHUB_ENV"
+      - name: Crear release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "${ZIP_NAME}" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "${ZIP_NAME}" \
+              --title "Cámaras Toapanta PC ${GITHUB_REF_NAME#pc-v}" \
+              --notes-file pc/NOTAS_VERSION.md
+          fi

@@ -9,14 +9,14 @@ import re
 import threading
 import time
 import tkinter as tk
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import numpy as np
-from PIL import Image, ImageGrab, ImageOps, ImageTk
+from PIL import Image, ImageGrab, ImageTk
 
 from .configuracion import (
     AppConfig,
@@ -31,12 +31,16 @@ from .configuracion import (
 from .servicios import (
     ArloCameraInfo,
     ArloSession,
+    ArloTransientError,
     OnvifPtzController,
     StreamSpec,
     add_url_credentials,
     configure_logging,
     strip_url_credentials,
 )
+from . import __version__
+from . import actualizaciones
+from .presentacion import MODE_FILL, MODE_LABELS, compose, next_mode, normalize_mode
 from .puente_android import AndroidBridge
 from .video import AudioStatus, AudioWorker, DemoWorker, VideoStatus, VideoWorker
 
@@ -440,7 +444,10 @@ class SetupDialog(tk.Toplevel):
             return
 
         save_passwords = bool(self._vars["save_passwords"].get())
-        config = AppConfig(
+        # replace() conserva ajustes que este formulario no muestra
+        # (vista, ajuste de video, código del puente, actualizaciones…).
+        config = replace(
+            self._previous_config,
             arlo=ArloConfig(
                 usuario=arlo_user,
                 segundo_factor=str(self._vars["tfa"].get()).lower(),
@@ -454,13 +461,6 @@ class SetupDialog(tk.Toplevel):
             ),
             guardar_claves=save_passwords,
             pantalla_completa=bool(self._vars["fullscreen"].get()),
-            vista=self._previous_config.vista,
-            camara_principal=self._previous_config.camara_principal,
-            camara_secundaria=self._previous_config.camara_secundaria,
-            audio_habilitado=self._previous_config.audio_habilitado,
-            privacidad=self._previous_config.privacidad,
-            android_codigo=self._previous_config.android_codigo,
-            android_puerto=self._previous_config.android_puerto,
         )
 
         old = self._previous_config
@@ -490,6 +490,9 @@ class CameraPanel(tk.Frame):
         parent: tk.Misc,
         title: str,
         fullscreen_action: Callable[[], None] | None = None,
+        dual_lens: bool = False,
+        mode_provider: Callable[[], str] | None = None,
+        cycle_mode_action: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             parent,
@@ -499,6 +502,9 @@ class CameraPanel(tk.Frame):
         )
         self._photo: ImageTk.PhotoImage | None = None
         self._last_frame: np.ndarray | None = None
+        self._dual_lens = dual_lens
+        self._mode_provider = mode_provider or (lambda: MODE_FILL)
+        self._render_pending = False
 
         self._header = tk.Frame(self, bg=SURFACE_2, height=48)
         self._header.pack(fill="x")
@@ -565,12 +571,31 @@ class CameraPanel(tk.Frame):
         self._display.bind("<Configure>", self._on_resize)
         if fullscreen_action is not None:
             self._display.bind("<Double-Button-1>", lambda _event: fullscreen_action())
+        if cycle_mode_action is not None:
+            # Clic derecho: cambia el ajuste (Llenar / Completa / Estirar).
+            self._display.bind("<Button-3>", lambda _event: cycle_mode_action())
 
     def set_focus_mode(self, enabled: bool) -> None:
+        # En pantalla completa se quitan cabecera y borde: el video ocupa
+        # cada píxel del panel.
         if enabled:
             self._header.pack_forget()
-        elif not self._header.winfo_manager():
-            self._header.pack(fill="x", before=self._display)
+            self.configure(highlightthickness=0)
+        else:
+            self.configure(highlightthickness=1)
+            if not self._header.winfo_manager():
+                self._header.pack(fill="x", before=self._display)
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self._last_frame is not None and not self._render_pending:
+            self._render_pending = True
+            self.after_idle(self._render_last)
+
+    def _render_last(self) -> None:
+        self._render_pending = False
+        if self._last_frame is not None:
+            self._render(self._last_frame)
 
     def configure_camera(self, title: str, detail: str = "") -> None:
         self._title.configure(text=title)
@@ -598,25 +623,20 @@ class CameraPanel(tk.Frame):
         self._display.configure(image="", text=text)
 
     def _on_resize(self, _event: tk.Event[Any]) -> None:
-        if self._last_frame is not None:
-            self.after_idle(lambda: self._render(self._last_frame))
+        self.refresh()
 
     def _render(self, frame: np.ndarray) -> None:
         width = self._display.winfo_width()
         height = self._display.winfo_height()
         if width < 60 or height < 60:
             return
-        rgb = frame[:, :, ::-1]
-        image = Image.fromarray(rgb)
-        image = ImageOps.contain(
-            image,
-            (width, height),
-            method=Image.Resampling.BILINEAR,
+        canvas = compose(
+            frame,
+            width,
+            height,
+            self._mode_provider(),
+            dual=self._dual_lens,
         )
-        canvas = Image.new("RGB", (width, height), "#05080D")
-        x = (width - image.width) // 2
-        y = (height - image.height) // 2
-        canvas.paste(image, (x, y))
         self._photo = ImageTk.PhotoImage(canvas)
         self._display.configure(image=self._photo, text="")
 
@@ -671,6 +691,10 @@ class SecurityApp:
         self._last_video_status: dict[str, tuple[str, str]] = {}
         self._closing = threading.Event()
         self._connecting = False
+        self._force_arlo_login = False
+        self._update_busy = False
+        self._arlo_retry_job: str | None = None
+        self._arlo_retry_delay = 15
         self._arlo_password = ""
         self._generic_password = ""
         self.camera_labels = {
@@ -697,7 +721,7 @@ class SecurityApp:
         )
         self._audio_var = tk.BooleanVar(value=self.config.audio_habilitado)
 
-        self.root.title(f"{APP_NAME} · Hecho por {AUTHOR}")
+        self.root.title(f"{APP_NAME} {__version__} · Hecho por {AUTHOR}")
         self.root.configure(bg=BG)
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
@@ -710,6 +734,8 @@ class SecurityApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.bind("<F11>", lambda _event: self.toggle_fullscreen())
         self.root.bind("<Escape>", self._handle_escape)
+        self.root.bind("<KeyPress-a>", self._cycle_from_key)
+        self.root.bind("<KeyPress-A>", self._cycle_from_key)
 
         self._build_ui()
         bridge_address = self.android_bridge.start()
@@ -744,6 +770,21 @@ class SecurityApp:
 
         if self.config.pantalla_completa:
             self.root.after(500, lambda: self.set_fullscreen(True))
+        if not self.demo and self.config.buscar_actualizaciones:
+            # Producción: cada vez que se abre el visor se consulta GitHub y,
+            # si hay una versión nueva, se instala sola y el visor se reabre.
+            self.root.after(2500, lambda: self.check_updates(manual=False))
+        if self.config.version_instalada != __version__:
+            previous = self.config.version_instalada
+            self.config.version_instalada = __version__
+            save_config(self.config)
+            if previous:
+                self.root.after(
+                    1500,
+                    lambda: self._set_global(
+                        f"Actualizado de {previous} a {__version__}", ACCENT
+                    ),
+                )
         if close_after > 0:
             self.root.after(int(close_after * 1000), self.close)
         if screenshot_path:
@@ -932,6 +973,39 @@ class SecurityApp:
         )
         self._audio_status_label.pack(side="left", padx=(0, 10))
 
+        self._fit_button = tk.Button(
+            view_controls,
+            text="",
+            command=self.cycle_fit_mode,
+            bg=SURFACE_2,
+            fg=TEXT,
+            activebackground=BORDER,
+            activeforeground=TEXT,
+            relief="flat",
+            cursor="hand2",
+            font=("Segoe UI Semibold", 9),
+            padx=10,
+            pady=3,
+        )
+        self._fit_button.pack(side="left", padx=(4, 6))
+        self._update_fit_button()
+
+        self._update_button = tk.Button(
+            view_controls,
+            text="Buscar actualización",
+            command=lambda: self.check_updates(manual=True),
+            bg=SURFACE_2,
+            fg=TEXT,
+            activebackground=BORDER,
+            activeforeground=TEXT,
+            relief="flat",
+            cursor="hand2",
+            font=("Segoe UI Semibold", 9),
+            padx=10,
+            pady=3,
+        )
+        self._update_button.pack(side="right", padx=(4, 10))
+
         ptz = tk.Frame(self._toolbar, bg=SURFACE)
         ptz.pack(fill="x", padx=10, pady=(0, 7))
         tk.Label(
@@ -1007,23 +1081,48 @@ class SecurityApp:
         self._content.grid_rowconfigure(1, weight=1, uniform="camera")
 
         self.panels: dict[str, CameraPanel] = {
-            "arlo1": CameraPanel(
+            key: CameraPanel(
                 self._content,
-                "Arlo 1",
-                lambda: self.set_camera_fullscreen("arlo1"),
-            ),
-            "arlo2": CameraPanel(
-                self._content,
-                "Arlo 2",
-                lambda: self.set_camera_fullscreen("arlo2"),
-            ),
-            "generica": CameraPanel(
-                self._content,
-                "Cámara genérica",
-                lambda: self.set_camera_fullscreen("generica"),
-            ),
+                title,
+                (lambda key=key: self.set_camera_fullscreen(key)),
+                dual_lens=(key == "generica"),
+                mode_provider=self._current_fit_mode,
+                cycle_mode_action=self.cycle_fit_mode,
+            )
+            for key, title in (
+                ("arlo1", "Arlo 1"),
+                ("arlo2", "Arlo 2"),
+                ("generica", "Cámara genérica"),
+            )
         }
         self._apply_layout()
+
+    def _is_fullscreen(self) -> bool:
+        return self._global_fullscreen or self._camera_fullscreen_key is not None
+
+    def _current_fit_mode(self) -> str:
+        """Pantalla completa y ventana recuerdan su propio ajuste."""
+        if self._is_fullscreen():
+            return normalize_mode(self.config.ajuste_video)
+        return normalize_mode(self.config.ajuste_ventana)
+
+    def _update_fit_button(self) -> None:
+        mode = normalize_mode(self.config.ajuste_ventana)
+        self._fit_button.configure(text=f"Ajuste: {MODE_LABELS[mode]}")
+
+    def cycle_fit_mode(self) -> None:
+        """Llenar (sin franjas) → Completa → Estirar. Atajo: tecla A o clic derecho."""
+        if self._is_fullscreen():
+            self.config.ajuste_video = next_mode(self.config.ajuste_video)
+            label = MODE_LABELS[self.config.ajuste_video] + " (pantalla completa)"
+        else:
+            self.config.ajuste_ventana = next_mode(self.config.ajuste_ventana)
+            label = MODE_LABELS[self.config.ajuste_ventana] + " (ventana)"
+        save_config(self.config)
+        self._update_fit_button()
+        for panel in self.panels.values():
+            panel.refresh()
+        self._set_global(f"Ajuste de video: {label}", BLUE)
 
     def _key_from_label(self, label: str, fallback: str) -> str:
         for key, current_label in self.camera_labels.items():
@@ -1174,6 +1273,11 @@ class SecurityApp:
     def _apply_layout(self) -> None:
         for panel in self.panels.values():
             panel.grid_forget()
+        # En pantalla completa la separación entre cámaras es mínima (1 px)
+        # para aprovechar toda la pantalla sin franjas.
+        fullscreen = self._is_fullscreen()
+        gap = 1 if fullscreen else 6
+        self._content.configure(bg="#000000" if fullscreen else BG)
 
         visible = self._visible_keys()
         if self._camera_fullscreen_key is not None:
@@ -1207,27 +1311,27 @@ class SecurityApp:
                 column=0,
                 rowspan=2,
                 sticky="nsew",
-                padx=(0, 6),
+                padx=(0, gap),
             )
             self.panels[visible[1]].grid(
                 row=0,
                 column=1,
                 rowspan=2,
                 sticky="nsew",
-                padx=(6, 0),
+                padx=(gap, 0),
             )
             self._secondary_combo.configure(state="readonly")
         else:
             self._content.grid_rowconfigure(0, weight=1)
             self._content.grid_rowconfigure(1, weight=1)
             self.panels["arlo1"].grid(
-                row=0, column=0, sticky="nsew", padx=(0, 6), pady=(0, 6)
+                row=0, column=0, sticky="nsew", padx=(0, gap), pady=(0, gap)
             )
             self.panels["arlo2"].grid(
-                row=0, column=1, sticky="nsew", padx=(6, 0), pady=(0, 6)
+                row=0, column=1, sticky="nsew", padx=(gap, 0), pady=(0, gap)
             )
             self.panels["generica"].grid(
-                row=1, column=0, columnspan=2, sticky="nsew", pady=(6, 0)
+                row=1, column=0, columnspan=2, sticky="nsew", pady=(gap, 0)
             )
             self._secondary_combo.configure(state="readonly")
 
@@ -1246,7 +1350,7 @@ class SecurityApp:
         self.config = dialog.result.config
         self._arlo_password = dialog.result.arlo_password
         self._generic_password = dialog.result.generic_password
-        self.connect()
+        self.connect(force_login=True)
 
     def _passwords_for_session(self) -> bool:
         if self.config.arlo.usuario and not self._arlo_password:
@@ -1282,12 +1386,14 @@ class SecurityApp:
                 self._generic_password = value
         return True
 
-    def connect(self) -> None:
+    def connect(self, force_login: bool = False) -> None:
         if self.demo:
             self.start_demo()
             return
         if self._connecting:
             return
+        self._cancel_arlo_retry()
+        self._force_arlo_login = bool(force_login)
         if not self.config.completa:
             self.open_settings()
             return
@@ -1352,17 +1458,26 @@ class SecurityApp:
 
     def _connect_arlo(self) -> None:
         try:
-            infos = self.arlo.connect(
-                self.config.arlo,
-                self._arlo_password,
-                self._ask_second_factor_from_worker,
-                lambda message: self.events.put(("global", (message, WARNING))),
-            )
+            if not self._force_arlo_login and self.arlo.connected_as(
+                self.config.arlo.usuario
+            ):
+                # "Reconectar" reutiliza la sesión viva: no hay un nuevo inicio
+                # de sesión y, por tanto, Arlo nunca pide otro código.
+                infos = self.arlo.camera_infos()
+            else:
+                infos = self.arlo.connect(
+                    self.config.arlo,
+                    self._arlo_password,
+                    self._ask_second_factor_from_worker,
+                    lambda message: self.events.put(("global", (message, WARNING))),
+                    device_id=self.config.arlo_device_id,
+                )
             specs = self.arlo.build_streams(self.config.arlo.nombres_camaras)
             self.events.put(("arlo_ready", (infos, specs)))
         except Exception as exc:
             message = self._safe_error(exc)
-            self.events.put(("arlo_error", message))
+            transient = isinstance(exc, ArloTransientError)
+            self.events.put(("arlo_error", (message, transient)))
 
     @staticmethod
     def _safe_error(exc: Exception) -> str:
@@ -1426,6 +1541,10 @@ class SecurityApp:
         infos: list[ArloCameraInfo],
         specs: list[StreamSpec],
     ) -> None:
+        if self.arlo.device_id and self.arlo.device_id != self.config.arlo_device_id:
+            # Copia de seguridad del identificador de esta PC ante Arlo.
+            self.config.arlo_device_id = self.arlo.device_id
+            save_config(self.config)
         if specs:
             self.config.arlo.nombres_camaras = [spec.title for spec in specs]
             save_config(self.config)
@@ -1450,6 +1569,7 @@ class SecurityApp:
             ACCENT,
         )
         self._connecting = False
+        self._arlo_retry_delay = 15
         if self._privacy_active:
             self._start_arlo_privacy_change(True)
         elif self._reactivate_arlo_pending:
@@ -1604,21 +1724,181 @@ class SecurityApp:
             )
             request.result = (code or "").strip()
             request.event.set()
+        elif event_type == "update_result":
+            manual, info, error = payload
+            self._handle_update_result(manual, info, error)
+        elif event_type == "update_ready":
+            try:
+                actualizaciones.launch_update_script(payload)
+            except Exception as exc:
+                self._update_busy = False
+                self._update_button.configure(state="normal")
+                messagebox.showerror(
+                    "Actualización", f"No se pudo iniciar la actualización: {exc}",
+                    parent=self.root,
+                )
+                return
+            self._set_global("Actualizando… el visor volverá a abrirse", BLUE)
+            self.root.after(300, self.close)
+        elif event_type == "update_failed":
+            self._update_busy = False
+            self._update_button.configure(state="normal")
+            # El visor sigue funcionando con la versión actual.
+            self._set_global(f"No se pudo actualizar: {payload}", WARNING)
         elif event_type == "arlo_ready":
             infos, specs = payload
             self._handle_arlo_ready(infos, specs)
         elif event_type == "arlo_error":
+            message, transient = payload
             self._connecting = False
             for key in ("arlo1", "arlo2"):
                 self.panels[key].clear("No fue posible conectar con Arlo")
                 self.panels[key].set_status("error", "Error de Arlo")
-            self._set_global(f"Arlo: {payload}", DANGER)
+            if transient:
+                # Corte de red o límite temporal: se reintenta solo, sin
+                # ventanas emergentes y sin pedir un código nuevo.
+                delay = self._schedule_arlo_retry()
+                self._set_global(
+                    f"Arlo: {message} · reintento automático en {delay} s",
+                    WARNING,
+                )
+                return
+            self._set_global(f"Arlo: {message}", DANGER)
             messagebox.showerror(
                 "No se pudo conectar con Arlo",
-                f"{payload}\n\nLa cámara genérica y las sesiones abiertas en otros "
+                f"{message}\n\nLa cámara genérica y las sesiones abiertas en otros "
                 "dispositivos no fueron modificadas.",
                 parent=self.root,
             )
+
+    def check_updates(self, manual: bool = False) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        if manual:
+            self._set_global("Buscando actualizaciones en GitHub…", BLUE)
+
+        def worker() -> None:
+            try:
+                info = actualizaciones.check_latest()
+                self.events.put(("update_result", (manual, info, "")))
+            except Exception as exc:
+                LOGGER.info("No se pudo consultar actualizaciones: %s", exc)
+                self.events.put(("update_result", (manual, None, self._safe_error(exc))))
+
+        threading.Thread(target=worker, name="Buscar-Actualizacion", daemon=True).start()
+
+    def _handle_update_result(
+        self,
+        manual: bool,
+        info: "actualizaciones.UpdateInfo | None",
+        error: str,
+    ) -> None:
+        self._update_busy = False
+        self.config.ultima_revision_actualizacion = time.time()
+        save_config(self.config)
+        if error:
+            if manual:
+                messagebox.showwarning(
+                    "Actualizaciones",
+                    "No se pudo consultar GitHub. Revise la conexión a Internet.\n\n"
+                    + error,
+                    parent=self.root,
+                )
+                self._set_global("No se pudo consultar actualizaciones", WARNING)
+            return
+        if info is None:
+            if manual:
+                self._set_global(f"Ya tiene la versión más reciente ({__version__})", ACCENT)
+                messagebox.showinfo(
+                    "Actualizaciones",
+                    f"Cámaras Toapanta {__version__} está al día.",
+                    parent=self.root,
+                )
+            return
+        mode = actualizaciones.update_mode()
+        if not manual:
+            if not mode:
+                self._set_global(
+                    f"Versión {info.version} disponible en GitHub (actualice manualmente)",
+                    BLUE,
+                )
+                return
+            # Evita reintentar sin fin la misma versión si algo falla.
+            if (
+                self.config.ultimo_intento_actualizacion == info.version
+                and time.time() - self.config.hora_intento_actualizacion < 6 * 3600
+            ):
+                return
+            self._install_update(info, mode)
+            return
+
+        notes = info.notes[:900] + ("…" if len(info.notes) > 900 else "")
+        if not mode:
+            if messagebox.askyesno(
+                "Actualización disponible",
+                f"Versión instalada: {__version__}\nNueva versión: {info.version}\n\n"
+                f"{notes}\n\n¿Abrir la página de descarga?",
+                parent=self.root,
+            ):
+                import webbrowser
+
+                webbrowser.open(info.page_url)
+            return
+        if messagebox.askyesno(
+            "Actualización disponible",
+            f"Versión instalada: {__version__}\nNueva versión: {info.version}\n\n"
+            f"{notes}\n\n¿Instalar ahora? El visor se cerrará, se actualizará y "
+            "volverá a abrirse. La configuración y la sesión Arlo se conservan.",
+            parent=self.root,
+        ):
+            self._install_update(info, mode)
+
+    def _install_update(self, info: "actualizaciones.UpdateInfo", mode: str) -> None:
+        self._update_busy = True
+        self._update_button.configure(state="disabled")
+        self.config.ultimo_intento_actualizacion = info.version
+        self.config.hora_intento_actualizacion = time.time()
+        save_config(self.config)
+        self._set_global(f"Actualizando a la versión {info.version}…", BLUE)
+        LOGGER.info("Actualizando de %s a %s (%s).", __version__, info.version, mode)
+
+        def installer() -> None:
+            try:
+                progress = lambda message: self.events.put(("global", (message, BLUE)))
+                if mode == "git":
+                    actualizaciones.git_update(info, progress)
+                    script = actualizaciones.write_update_script(None)
+                else:
+                    staged = actualizaciones.download_update(info, progress)
+                    script = actualizaciones.write_update_script(staged)
+                self.events.put(("update_ready", script))
+            except Exception as exc:
+                LOGGER.warning("Fallo al preparar la actualización.", exc_info=True)
+                self.events.put(("update_failed", self._safe_error(exc)))
+
+        threading.Thread(target=installer, name="Descargar-Actualizacion", daemon=True).start()
+
+    def _schedule_arlo_retry(self) -> int:
+        self._cancel_arlo_retry()
+        self._arlo_retry_delay = min(max(30, self._arlo_retry_delay * 2), 600)
+        self._arlo_retry_job = self.root.after(
+            self._arlo_retry_delay * 1000, self._retry_arlo
+        )
+        return self._arlo_retry_delay
+
+    def _cancel_arlo_retry(self) -> None:
+        if self._arlo_retry_job is not None:
+            try:
+                self.root.after_cancel(self._arlo_retry_job)
+            except tk.TclError:
+                pass
+            self._arlo_retry_job = None
+
+    def _retry_arlo(self) -> None:
+        self._arlo_retry_job = None
+        if not self._closing.is_set() and not self._privacy_active:
+            self.connect()
 
     def _poll(self) -> None:
         if self._closing.is_set():
@@ -1741,6 +2021,11 @@ class SecurityApp:
         active = self._camera_fullscreen_key is not None or self._global_fullscreen
         self.set_fullscreen(not active)
 
+    def _cycle_from_key(self, event: tk.Event[Any]) -> None:
+        if isinstance(event.widget, (tk.Entry, ttk.Entry, ttk.Combobox)):
+            return
+        self.cycle_fit_mode()
+
     def _handle_escape(self, _event: tk.Event[Any] | None = None) -> None:
         self.set_fullscreen(False)
 
@@ -1755,8 +2040,9 @@ class SecurityApp:
         for event_type, payload in list(self._drain_events()):
             if event_type == "second_factor":
                 payload.event.set()
+        self._cancel_arlo_retry()
         threading.Thread(
-            target=self.arlo.stop,
+            target=self.arlo.close,
             name="Cerrar-Arlo",
             daemon=True,
         ).start()

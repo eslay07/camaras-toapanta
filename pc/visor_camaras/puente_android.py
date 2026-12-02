@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -47,6 +49,29 @@ class AndroidBridge:
         self._privacy_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # Límite de intentos por dirección IP: el código protege URLs Arlo
+        # temporales, por eso se bloquea la fuerza bruta en la red local.
+        self._failures: dict[str, list[float]] = {}
+        self._failures_lock = threading.Lock()
+
+    MAX_FAILURES = 8
+    LOCK_SECONDS = 300.0
+
+    def _is_locked(self, address: str) -> bool:
+        now = time.monotonic()
+        with self._failures_lock:
+            recent = [t for t in self._failures.get(address, []) if now - t < self.LOCK_SECONDS]
+            self._failures[address] = recent
+            return len(recent) >= self.MAX_FAILURES
+
+    def _register_failure(self, address: str) -> None:
+        with self._failures_lock:
+            self._failures.setdefault(address, []).append(time.monotonic())
+
+    def _check_code(self, value: str) -> bool:
+        if not value or not self._code:
+            return False
+        return hmac.compare_digest(value.encode("utf-8"), self._code.encode("utf-8"))
 
     @property
     def privacy(self) -> bool:
@@ -99,9 +124,15 @@ class AndroidBridge:
                 self.wfile.write(payload)
 
             def _authorized(self, parsed: object) -> bool:
+                address = str(self.client_address[0])
+                if bridge._is_locked(address):
+                    return False
                 header_code = self.headers.get("X-Camaras-Codigo", "")
                 query_code = parse_qs(parsed.query).get("codigo", [""])[0]
-                return header_code == bridge._code or query_code == bridge._code
+                if bridge._check_code(header_code) or bridge._check_code(query_code):
+                    return True
+                bridge._register_failure(address)
+                return False
 
             def _prepare_url(
                 self,

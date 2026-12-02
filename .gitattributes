@@ -1,0 +1,7 @@
+# Los .bat de Windows necesitan CRLF: con LF, cmd.exe puede fallar en goto/call.
+*.bat text eol=crlf
+*.py text eol=lf
+*.java text eol=lf
+*.md text eol=lf
+*.pdf binary
+*.png binary

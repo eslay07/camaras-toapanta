@@ -8,7 +8,7 @@ if not exist ".venv\Scripts\pythonw.exe" goto repair
 if errorlevel 1 goto repair
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 goto repair
-".venv\Scripts\python.exe" -c "import cv2, PIL, keyring, sounddevice, pyaarlo, curl_cffi" >nul 2>nul
+".venv\Scripts\python.exe" -c "import cv2, PIL, numpy, requests, keyring, sounddevice, pyaarlo, curl_cffi" >nul 2>nul
 if errorlevel 1 goto repair
 exit /b 0
 
@@ -26,6 +26,6 @@ if errorlevel 1 (
 )
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 exit /b 1
-".venv\Scripts\python.exe" -c "import cv2, PIL, keyring, sounddevice, pyaarlo, curl_cffi" >nul 2>nul
+".venv\Scripts\python.exe" -c "import cv2, PIL, numpy, requests, keyring, sounddevice, pyaarlo, curl_cffi" >nul 2>nul
 if errorlevel 1 exit /b 1
 exit /b 0

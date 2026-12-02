@@ -17,7 +17,7 @@ misma red Wi‑Fi.
 
 ## Instalación y primera configuración
 
-1. Copie `Camaras_Toapanta_Android_Independiente_v1.3.3.apk` al teléfono.
+1. Copie `Camaras_Toapanta_Android_v1.4.0.apk` al teléfono.
 2. Abra el archivo y permita temporalmente la instalación desde esa fuente.
 3. Instálelo sobre la versión anterior. Usa el mismo paquete y la misma firma
    de Jimmy Toapanta.
@@ -72,6 +72,28 @@ almacén seguro de Android.
 - botón **Detener todo / Reactivar cámaras**;
 - cierre de streams al enviar la APK al fondo para ahorrar batería y red.
 
+## Novedades de la versión 1.4.0
+
+- **Un solo ingreso de Arlo por teléfono.** El código ya no se pide al cerrar
+  la app, al volver a abrirla ni al cortarse la conexión. Antes, un error de
+  red o un token vencido borraban las cookies de confianza del teléfono y Arlo
+  lo trataba como un dispositivo nuevo. Ahora:
+  - un fallo de red o de Arlo (5xx/429) nunca borra la sesión y se reintenta
+    solo (10 s, 20 s, 40 s… hasta 2 min);
+  - un token vencido descarta únicamente el token; el nuevo inicio usa la
+    confianza guardada (factor BROWSER) y no envía código;
+  - cambiar solo la contraseña conserva la confianza; únicamente cambiar el
+    correo de la cuenta la olvida;
+  - si Arlo exige código o rechaza la contraseña, no se repiten intentos
+    automáticos (evita correos repetidos y bloqueos) hasta pulsar
+    **Reconectar** o **Configurar**.
+- **Pantalla completa sin franjas negras**: ajuste **Llenar** por defecto,
+  sin borde ni relleno, y uso de la zona del notch/cámara frontal.
+- Botón **Ajuste** o mantener pulsado el video: Llenar / Completa / Estirar
+  (la vista normal y la pantalla completa recuerdan su propio ajuste).
+- **Línea roja** entre las dos lentes de la cámara genérica.
+- Botón **Actualizar** y revisión diaria de nuevas versiones en GitHub.
+
 ## Botón de privacidad
 
 El botón detiene inmediatamente las tres vistas de esta APK y envía
@@ -98,5 +120,5 @@ orden global `idle` a las Arlo. Así no se corta la transmisión utilizada por
 otro teléfono o por la PC. El correo de verificación solamente debe solicitarse
 de nuevo si Arlo revoca realmente la sesión o si se cambia la cuenta.
 
-Versión Android: **1.3.3**  
+Versión Android: **1.4.0**  
 Android mínimo: **6.0**

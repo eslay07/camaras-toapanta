@@ -2,6 +2,7 @@ package com.jimmytoapanta.camaras;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -9,6 +10,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
+import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -22,6 +24,13 @@ final class CameraTile extends FrameLayout
     interface Resolver {
         void resolve(boolean renew, ResolveCallback callback);
     }
+
+    /** Ajuste del video: igual que en la PC. */
+    static final String FIT_FILL = "llenar";
+    static final String FIT_COMPLETE = "completo";
+    static final String FIT_STRETCH = "estirar";
+    private static final float MAX_PURE_CROP_RATIO = 1.3f;
+    private static final int SEPARATOR_COLOR = Color.rgb(255, 32, 32);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final FrameLayout header;
@@ -38,9 +47,23 @@ final class CameraTile extends FrameLayout
     private boolean audioEnabled;
     private boolean surfaceReady;
     private int generation;
+    private final boolean dualLens;
+    private final View separator;
+    private String fitMode = FIT_COMPLETE;
+    private int videoWidth;
+    private int videoHeight;
 
     CameraTile(Context context, String title, String detail) {
+        this(context, title, detail, false);
+    }
+
+    /**
+     * @param dualLens true para la genérica: dos lentes apiladas en un cuadro;
+     *                 se dibuja una línea roja entre ambas.
+     */
+    CameraTile(Context context, String title, String detail, boolean dualLens) {
         super(context);
+        this.dualLens = dualLens;
         setPadding(dp(1), dp(1), dp(1), dp(1));
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.rgb(5, 8, 13));
@@ -116,6 +139,15 @@ final class CameraTile extends FrameLayout
         );
         textureParams.topMargin = dp(39);
         addView(textureView, textureParams);
+        textureView.addOnLayoutChangeListener(
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        applyVideoTransform()
+        );
+
+        separator = new View(context);
+        separator.setBackgroundColor(SEPARATOR_COLOR);
+        separator.setVisibility(GONE);
+        addView(separator, new FrameLayout.LayoutParams(0, Math.max(2, dp(2))));
 
         status = label(context, "Esperando conexión", 13, Color.rgb(147, 164, 183));
         status.setGravity(Gravity.CENTER);
@@ -141,7 +173,99 @@ final class CameraTile extends FrameLayout
         header.setVisibility(enabled ? GONE : VISIBLE);
         textureParams.topMargin = enabled ? 0 : dp(39);
         textureView.setLayoutParams(textureParams);
+        // Sin borde ni relleno: el video ocupa cada píxel disponible.
+        int pad = enabled ? 0 : dp(1);
+        setPadding(pad, pad, pad, pad);
         requestLayout();
+        post(this::applyVideoTransform);
+    }
+
+    void setFitMode(String mode) {
+        fitMode = FIT_FILL.equals(mode) || FIT_STRETCH.equals(mode) ? mode : FIT_COMPLETE;
+        applyVideoTransform();
+    }
+
+    void setVideoSize(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        videoWidth = width;
+        videoHeight = height;
+        applyVideoTransform();
+    }
+
+    /**
+     * TextureView estira el video al tamaño de la vista. Esta matriz aplica
+     * el ajuste elegido: llenar (sin franjas), completa o estirar.
+     */
+    private void applyVideoTransform() {
+        int width = textureView.getWidth();
+        int height = textureView.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        float displayWidth = width;
+        float displayHeight = height;
+        if (videoWidth > 0 && videoHeight > 0 && !FIT_STRETCH.equals(fitMode)) {
+            float scaleX = (float) width / videoWidth;
+            float scaleY = (float) height / videoHeight;
+            float cover = Math.max(scaleX, scaleY);
+            float fit = Math.min(scaleX, scaleY);
+            if (FIT_COMPLETE.equals(fitMode)) {
+                displayWidth = videoWidth * fit;
+                displayHeight = videoHeight * fit;
+            } else {
+                float scale = cover / fit <= MAX_PURE_CROP_RATIO
+                        ? cover
+                        : (float) Math.sqrt(cover * fit);
+                float visibleWidth = Math.min(videoWidth, width / scale);
+                float visibleHeight = Math.min(videoHeight, height / scale);
+                displayWidth = videoWidth * (width / visibleWidth);
+                displayHeight = videoHeight * (height / visibleHeight);
+            }
+        }
+        Matrix matrix = new Matrix();
+        matrix.setScale(
+                displayWidth / width,
+                displayHeight / height,
+                width / 2f,
+                height / 2f
+        );
+        textureView.setTransform(matrix);
+        textureView.invalidate();
+        updateSeparator(width, height, displayWidth);
+    }
+
+    private void updateSeparator(int width, int height, float displayWidth) {
+        boolean stacked = dualLens && videoWidth > 0
+                && videoHeight >= videoWidth * 0.95f;
+        if (!stacked) {
+            separator.setVisibility(GONE);
+            return;
+        }
+        int lineWidth = Math.round(Math.min(width, displayWidth));
+        int thickness = Math.max(2, dp(2));
+        FrameLayout.LayoutParams params =
+                (FrameLayout.LayoutParams) separator.getLayoutParams();
+        // Los márgenes de FrameLayout se cuentan desde el relleno del panel.
+        int left = textureView.getLeft() - getPaddingLeft() + (width - lineWidth) / 2;
+        int top = textureView.getTop() - getPaddingTop() + height / 2 - thickness / 2;
+        boolean changed = params.width != lineWidth
+                || params.height != thickness
+                || params.leftMargin != left
+                || params.topMargin != top;
+        if (changed) {
+            params.width = lineWidth;
+            params.height = thickness;
+            params.leftMargin = left;
+            params.topMargin = top;
+            params.gravity = Gravity.TOP | Gravity.START;
+            separator.setLayoutParams(params);
+        }
+        if (separator.getVisibility() != VISIBLE) {
+            separator.setVisibility(VISIBLE);
+            separator.bringToFront();
+        }
     }
 
     void play(Resolver resolver, boolean audioEnabled) {
@@ -202,6 +326,15 @@ final class CameraTile extends FrameLayout
                     renderSurface,
                     audioEnabled,
                     new RtspPlayer.Listener() {
+                        @Override
+                        public void onVideoSize(int width, int height) {
+                            main.post(() -> {
+                                if (requestGeneration == generation) {
+                                    setVideoSize(width, height);
+                                }
+                            });
+                        }
+
                         @Override
                         public void onStatus(String message) {
                             main.post(() -> {
@@ -270,6 +403,7 @@ final class CameraTile extends FrameLayout
             int width,
             int height
     ) {
+        applyVideoTransform();
     }
 
     @Override

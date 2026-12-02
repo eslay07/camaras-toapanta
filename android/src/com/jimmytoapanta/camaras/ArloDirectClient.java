@@ -92,7 +92,15 @@ final class ArloDirectClient {
                 if (config.arloEmail().isEmpty() || config.arloPassword().isEmpty()) {
                     throw new ArloException("Configure el correo y la contraseña de Arlo");
                 }
-                if (restoreSession()) {
+                boolean restored;
+                try {
+                    restored = restoreSession();
+                } catch (SessionExpiredException expired) {
+                    resetRuntimeSession();
+                    clearSavedToken();
+                    restored = false;
+                }
+                if (restored) {
                     ok = true;
                     message = connectedMessage();
                 } else {
@@ -105,6 +113,12 @@ final class ArloDirectClient {
                         message = ok ? connectedMessage() : "Arlo no devolvió las cámaras";
                     }
                 }
+            } catch (TransientException exception) {
+                connected = false;
+                message = TRANSIENT_PREFIX + safeMessage(
+                        exception,
+                        "Sin conexión con Arlo; se reintentará"
+                );
             } catch (Exception exception) {
                 connected = false;
                 message = safeMessage(exception, "No fue posible iniciar sesión en Arlo");
@@ -113,6 +127,13 @@ final class ArloDirectClient {
             }
             postLogin(callback, ok, needsCode, message);
         });
+    }
+
+    /** Prefijo que la interfaz usa para distinguir fallos de red reintentables. */
+    static final String TRANSIENT_PREFIX = "⟳ ";
+
+    static boolean isTransientMessage(String message) {
+        return message != null && message.startsWith(TRANSIENT_PREFIX);
     }
 
     void submitCode(String code, LoginCallback callback) {
@@ -140,9 +161,23 @@ final class ArloDirectClient {
                 requireSuccess(response, "Código de Arlo incorrecto o vencido");
                 updateAuth(asObject(response.data));
                 pendingFactorAuthCode = "";
-                pairBrowserIfNeeded();
+                // Se registra el teléfono como navegador de confianza. Si Arlo
+                // no responde ahora, se reintenta tras validar el token y en el
+                // siguiente inicio, para no volver a pedir el código.
+                boolean paired = pairBrowserIfNeeded();
                 ok = finishSession();
+                if (!paired) {
+                    paired = pairBrowserIfNeeded();
+                }
+                secrets.put("arlo_pair_pending", paired ? "" : "1");
+                saveCookies();
                 message = ok ? connectedMessage() : "Arlo no devolvió las cámaras";
+            } catch (TransientException exception) {
+                connected = false;
+                message = TRANSIENT_PREFIX + safeMessage(
+                        exception,
+                        "Sin conexión con Arlo; vuelva a intentar"
+                );
             } catch (Exception exception) {
                 connected = false;
                 message = safeMessage(exception, "No se pudo verificar el código Arlo");
@@ -234,11 +269,21 @@ final class ArloDirectClient {
         });
     }
 
-    void clearSession() {
+    /**
+     * Cierra la sesión local. Solo cuando cambia la cuenta se olvida además la
+     * confianza del teléfono (cookies del navegador confiable); así un cambio
+     * de contraseña o un token vencido no obligan a pedir otro código.
+     */
+    void clearSession(boolean forgetTrustedDevice) {
         resetRuntimeSession();
-        clearSavedSession();
-        cookieManager.getCookieStore().removeAll();
-        secrets.remove("arlo_cookies");
+        clearSavedToken();
+        if (forgetTrustedDevice) {
+            secrets.remove("arlo_browser_code");
+            secrets.remove("arlo_session_email");
+            secrets.remove("arlo_pair_pending");
+            cookieManager.getCookieStore().removeAll();
+            secrets.remove("arlo_cookies");
+        }
     }
 
     private void resetRuntimeSession() {
@@ -254,11 +299,9 @@ final class ArloDirectClient {
         }
     }
 
-    private void clearSavedSession() {
+    /** Olvida solamente el token de acceso; conserva la confianza del teléfono. */
+    private void clearSavedToken() {
         secrets.remove("arlo_token");
-        secrets.remove("arlo_user_id");
-        secrets.remove("arlo_browser_code");
-        secrets.remove("arlo_session_email");
     }
 
     void releaseStreams() {
@@ -273,10 +316,17 @@ final class ArloDirectClient {
         executor.shutdownNow();
     }
 
-    private boolean restoreSession() {
+    /**
+     * Reutiliza el token guardado. Reglas para no pedir el código otra vez:
+     * - un error de red o un 5xx nunca borra nada (se reintenta luego);
+     * - un token rechazado (401/403) solo borra el token, nunca las cookies
+     *   de confianza: el inicio siguiente usa el factor BROWSER sin código;
+     * - únicamente un cambio de correo olvida la confianza del teléfono.
+     */
+    private boolean restoreSession() throws Exception {
         String savedEmail = secrets.get("arlo_session_email");
-        if (!config.arloEmail().equalsIgnoreCase(savedEmail)) {
-            clearSession();
+        if (!savedEmail.isEmpty() && !config.arloEmail().equalsIgnoreCase(savedEmail)) {
+            clearSession(true);
             return false;
         }
         token = secrets.get("arlo_token");
@@ -285,30 +335,38 @@ final class ArloDirectClient {
         if (token.isEmpty() || userId.isEmpty()) {
             return false;
         }
-        try {
-            ApiResponse validated = authRequest(
-                    "/api/validateAccessToken?data=" + System.currentTimeMillis(),
-                    "GET",
-                    null,
-                    true
-            );
-            if (!validated.ok()) {
-                clearSession();
-                return false;
+        ApiResponse validated = authRequest(
+                "/api/validateAccessToken?data=" + System.currentTimeMillis(),
+                "GET",
+                null,
+                true
+        );
+        if (!validated.ok()) {
+            if (validated.code >= 500 || validated.code == 429) {
+                resetRuntimeSession();
+                throw new TransientException(
+                        "Arlo no responde por ahora; se reintentará sin pedir código"
+                );
             }
-            return finishSession();
-        } catch (Exception ignored) {
-            resetRuntimeSession();
-            clearSavedSession();
+            // Token vencido: se descarta solo el token.
+            token = "";
+            clearSavedToken();
             return false;
         }
+        if (!"1".equals(secrets.get("arlo_pair_pending")) || pairBrowserIfNeeded()) {
+            secrets.put("arlo_pair_pending", "");
+        }
+        return finishSession();
     }
 
     private LoginStep startLogin() throws Exception {
-        // Conserva las cookies del navegador confiable. Así un token vencido
-        // no obliga a registrar otra vez este teléfono como un dispositivo nuevo.
+        // Conserva cookies, userId y browserAuthCode del navegador confiable.
+        // Así un token vencido no registra otra vez este teléfono ni pide código.
+        String trustedUser = secrets.get("arlo_user_id");
+        String trustedBrowser = secrets.get("arlo_browser_code");
         resetRuntimeSession();
-        clearSavedSession();
+        userId = trustedUser;
+        browserAuthCode = trustedBrowser;
         JSONObject payload = new JSONObject()
                 .put("email", config.arloEmail())
                 .put(
@@ -321,6 +379,11 @@ final class ArloDirectClient {
                 .put("language", "en")
                 .put("EnvSource", "prod");
         ApiResponse login = authRequest("/api/auth", "POST", payload, false);
+        if (login.code >= 500 || login.code == 429) {
+            throw new TransientException(login.code == 429
+                    ? "Arlo limitó los intentos; espere unos minutos"
+                    : "Arlo no responde por ahora; se reintentará");
+        }
         requireSuccess(login, "Arlo rechazó el correo o la contraseña");
         JSONObject data = asObject(login.data);
         updateAuth(data);
@@ -338,13 +401,23 @@ final class ArloDirectClient {
                 true
         );
         String factorId = "";
+        if (trusted.code >= 500) {
+            throw new TransientException("Arlo no responde por ahora; se reintentará");
+        }
         if (trusted.ok()) {
             needsPairing = false;
             factorId = asObject(trusted.data).optString("factorId", "");
             ApiResponse quick = startAuth(factorId);
-            requireSuccess(quick, "Arlo no pudo validar este teléfono");
-            updateAuth(asObject(quick.data));
-            return new LoginStep(false);
+            if (quick.code >= 500) {
+                throw new TransientException("Arlo no responde por ahora; se reintentará");
+            }
+            if (quick.ok()) {
+                updateAuth(asObject(quick.data));
+                return new LoginStep(false);
+            }
+            // La confianza guardada ya no es válida: se pide un código una
+            // sola vez y el teléfono vuelve a quedar registrado.
+            factorId = "";
         }
 
         needsPairing = true;
@@ -417,12 +490,14 @@ final class ArloDirectClient {
         return connected;
     }
 
-    private void pairBrowserIfNeeded() {
-        if (!needsPairing || browserAuthCode.isEmpty()) {
-            return;
+    /** Registra el teléfono como navegador de confianza. Devuelve false si falló. */
+    private boolean pairBrowserIfNeeded() {
+        boolean pending = "1".equals(secrets.get("arlo_pair_pending"));
+        if ((!needsPairing && !pending) || browserAuthCode.isEmpty()) {
+            return true;
         }
         try {
-            authRequest(
+            ApiResponse paired = authRequest(
                     "/api/startPairingFactor",
                     "POST",
                     new JSONObject()
@@ -431,7 +506,14 @@ final class ArloDirectClient {
                             .put("factorType", "BROWSER"),
                     true
             );
+            saveCookies();
+            if (paired.code == 200) {
+                needsPairing = false;
+                return true;
+            }
+            return false;
         } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -520,8 +602,7 @@ final class ArloDirectClient {
                 );
             }
         } catch (Exception ignored) {
-            cookieManager.getCookieStore().removeAll();
-            secrets.remove("arlo_cookies");
+            // Se conservan las cookies que sí pudieron restaurarse.
         }
     }
 
@@ -755,7 +836,11 @@ final class ArloDirectClient {
                     )
             );
         }
-        return request(AUTH_HOST + path, method, body, headers);
+        ApiResponse response = request(AUTH_HOST + path, method, body, headers);
+        // Arlo puede renovar las cookies del navegador confiable en cualquier
+        // paso de autenticación; se guardan siempre para no perder la confianza.
+        saveCookies();
+        return response;
     }
 
     private ApiResponse apiRequest(
@@ -786,9 +871,20 @@ final class ArloDirectClient {
         }
         // El backend Arlo no procesa de forma fiable dos startStream
         // simultáneos. PyAarlo aplica el mismo tipo de exclusión mutua.
+        ApiResponse response;
         synchronized (apiRequestLock) {
-            return request(API_HOST + fullPath, method, body, headers);
+            response = request(API_HOST + fullPath, method, body, headers);
         }
+        if (response.code == 401) {
+            // El token caducó durante el uso. Se reconecta en silencio con la
+            // confianza guardada; no se borra nada que obligue a pedir código.
+            connected = false;
+            synchronized (cachedStreams) {
+                cachedStreams.clear();
+            }
+            throw new SessionExpiredException();
+        }
+        return response;
     }
 
     private ApiResponse request(
@@ -799,29 +895,38 @@ final class ArloDirectClient {
     ) throws Exception {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(12_000);
-        connection.setReadTimeout(25_000);
-        connection.setRequestMethod(method);
-        connection.setUseCaches(false);
-        for (Map.Entry<String, String> header : headers.entrySet()) {
-            if (header.getValue() != null && !header.getValue().isEmpty()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
+        int httpStatus;
+        String text;
+        try {
+            connection.setConnectTimeout(12_000);
+            connection.setReadTimeout(25_000);
+            connection.setRequestMethod(method);
+            connection.setUseCaches(false);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (header.getValue() != null && !header.getValue().isEmpty()) {
+                    connection.setRequestProperty(header.getKey(), header.getValue());
+                }
             }
-        }
-        if (body != null && !"GET".equals(method)) {
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(payload.length);
-            try (OutputStream output = connection.getOutputStream()) {
-                output.write(payload);
+            if (body != null && !"GET".equals(method)) {
+                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(payload);
+                }
             }
+            httpStatus = connection.getResponseCode();
+            InputStream input = httpStatus >= 400
+                    ? connection.getErrorStream()
+                    : connection.getInputStream();
+            text = readAll(input);
+        } catch (java.io.IOException network) {
+            // Sin Internet, DNS o tiempo agotado: nunca se trata como sesión
+            // inválida, para no borrar la confianza del teléfono.
+            throw new TransientException("Sin conexión con Arlo; se reintentará");
+        } finally {
+            connection.disconnect();
         }
-        int httpStatus = connection.getResponseCode();
-        InputStream input = httpStatus >= 400
-                ? connection.getErrorStream()
-                : connection.getInputStream();
-        String text = readAll(input);
-        connection.disconnect();
         if (text.trim().isEmpty()) {
             return new ApiResponse(httpStatus, null, "Respuesta vacía");
         }
@@ -1014,9 +1119,23 @@ final class ArloDirectClient {
         }
     }
 
-    private static final class ArloException extends Exception {
+    private static class ArloException extends Exception {
         ArloException(String message) {
             super(message);
+        }
+    }
+
+    /** Fallo de red o del servidor: se reintenta sin tocar la sesión guardada. */
+    private static class TransientException extends ArloException {
+        TransientException(String message) {
+            super(message);
+        }
+    }
+
+    /** Arlo rechazó el token durante el uso; se renueva con la confianza guardada. */
+    private static final class SessionExpiredException extends TransientException {
+        SessionExpiredException() {
+            super("Sesión Arlo renovándose…");
         }
     }
 }

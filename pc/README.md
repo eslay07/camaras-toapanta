@@ -56,6 +56,12 @@ PyAarlo para imitar correctamente un navegador y, si la confianza guardada de
 esta PC venció, aparta solamente la sesión local antigua y solicita un nuevo
 código una vez. No cierra las sesiones de teléfonos ni de otros dispositivos.
 
+La versión 1.6.1 reúne Windows 7 y Windows 10/11 en una sola línea, corrige
+la petición repetida del código de verificación de Arlo, rediseña la pantalla
+completa sin franjas negras, separa con una línea roja las dos lentes de la
+cámara genérica e incorpora las actualizaciones automáticas desde GitHub.
+Consulte `NOTAS_VERSION.md`.
+
 ## Instalación
 
 1. Abra `INSTALAR_UNA_VEZ.bat`.
@@ -69,15 +75,23 @@ Para comprobar primero el diseño sin usar cuentas ni cámaras, abra
 Los accesos antiguos `INICIAR_VISOR.bat` e `INICIAR_DEMO.bat` siguen
 funcionando para conservar compatibilidad.
 
-Si se llevará a otra computadora, use el archivo
-`Camaras_Toapanta_PC_v1.5.5_Windows7_Python38.zip`, descomprímalo allí y ejecute
-primero `INSTALAR_UNA_VEZ.bat`. En Windows 7 SP1 use Python 3.8.10 de 64 bits.
-En Windows reciente también admite Python 3.10, 3.11 o 3.12.
+Si se llevará a otra computadora, descargue
+`Camaras_Toapanta_PC_v1.6.1.zip` desde las *Releases* de GitHub, descomprímalo
+allí y ejecute primero `INSTALAR_UNA_VEZ.bat`. El mismo paquete sirve para:
+
+| Equipo | Python | Componentes |
+|---|---|---|
+| Windows 7 SP1 64 bits | 3.8.10 (fijo) | `requirements-py38-win7.txt` |
+| Windows 10/11 | 3.10, 3.11 o 3.12 | `requirements.txt` |
+
+El instalador detecta el Python del equipo y elige la lista correcta. Si un
+equipo moderno también tiene Python 3.8 instalado, se usa 3.8 para que todas
+las PC funcionen con las mismas versiones probadas.
 
 No copie la carpeta `.venv` de una computadora a otra. La versión distribuida
 no la incluye. Si aparece `No Python at ...Python312`, `No module named
 pip.__main__` o un rechazo de sesión Arlo, copie los archivos de la versión
-1.5.5 sobre la carpeta anterior y abra
+1.6.1 sobre la carpeta anterior y abra
 `CAMARAS_TOAPANTA.bat`: el entorno roto se detectará y reparará automáticamente.
 
 ## Optimización para PC antigua
@@ -123,6 +137,20 @@ Si Arlo pide verificación en dos pasos, el código llegará por el método eleg
 
 Después de la primera verificación, la sesión confiable se guarda y se reutiliza
 en los siguientes inicios. Cada PC y teléfono mantiene un identificador propio.
+
+**Un solo ingreso por equipo (1.6.1).** El código se pide una única vez por PC o
+teléfono. Después no vuelve a pedirse al cerrar la aplicación, al pulsar
+**Reconectar**, al cortarse Internet ni al abrir la misma cuenta en otros
+dispositivos:
+
+- **Reconectar** reutiliza la sesión viva y solo renueva los videos.
+- Un corte de red o un límite temporal de Arlo se reintenta solo (30 s, 60 s…
+  hasta 10 min) sin ventanas ni códigos nuevos.
+- Ya no se borran las cookies de confianza por fallos de red; solo se renuevan
+  si Arlo rechaza expresamente la confianza de esta PC (respuesta 4xx).
+- El identificador de la PC (`session.pickle`) nunca se borra.
+- Si PyAarlo vuelve a iniciar sesión en segundo plano y Arlo exige código, la
+  ventana para escribirlo aparece en el visor en lugar de fallar en silencio.
 Para varios usuarios se recomienda crear cuentas Arlo secundarias y compartir
 estas dos cámaras con ellas; así cada persona conserva su propia sesión.
 
@@ -173,7 +201,21 @@ marca, modelo y protocolo privado.
   controles y elementos de Windows.
 - Doble clic sobre el video: abre esa cámara en pantalla completa.
 - **Pantalla completa** o `F11`: oculta los controles y conserva exactamente
-  la vista actual de una, dos o tres cámaras.
+  la vista actual de una, dos o tres cámaras. Las cámaras ocupan toda la
+  pantalla, separadas por 1 píxel, sin cabeceras ni bordes.
+- **Ajuste** (botón, tecla `A` o clic derecho sobre el video): alterna entre
+  **Llenar** (toda la pantalla, sin franjas negras), **Completa** (imagen
+  entera, puede dejar franjas) y **Estirar**. La ventana normal y la pantalla
+  completa recuerdan su ajuste por separado; en pantalla completa el valor
+  inicial es **Llenar**.
+- La **cámara genérica** muestra sus dos lentes separadas por una **línea
+  roja**. En paneles muy anchos (fila inferior de la vista de tres cámaras)
+  las lentes se colocan lado a lado.
+- **Actualización automática**: cada vez que se abre el visor consulta GitHub;
+  si hay una versión nueva la instala sola y se reabre (conserva `.venv`, la
+  configuración y la sesión Arlo). **Buscar actualización** lo hace a mano.
+  Para desactivarlo: `"buscar_actualizaciones": false` en
+  `%APPDATA%\CamarasToapanta\config.json`.
 - `Esc`: sale de pantalla completa.
 
 El visor intenta reconectar automáticamente cada video cuando se interrumpe.
@@ -189,13 +231,13 @@ En VLC use **Medio > Abrir ubicación de red** en Windows o
 
 ```text
 Cámara genérica:
-http://192.0.2.10:8765/vlc/generica.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/generica.m3u?codigo=CODIGO
 
 Arlo Puerta Principal:
-http://192.0.2.10:8765/vlc/arlo1.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/arlo1.m3u?codigo=CODIGO
 
 Arlo Entrada Perchas:
-http://192.0.2.10:8765/vlc/arlo2.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/arlo2.m3u?codigo=CODIGO
 ```
 
 El audio incluido en cada transmisión se reproduce desde VLC. Si no se oye,
@@ -206,7 +248,10 @@ moverla use Cámaras Toapanta en la PC o en Android.
 Si una Arlo no abre, cierre su vista en la aplicación oficial de Arlo, espere
 unos segundos y vuelva a abrir el enlace en VLC. También puede pulsar
 **Reconectar** en Cámaras Toapanta. El código del enlace es privado para la red
-de la casa y no debe publicarse.
+de la casa y no debe publicarse. `CODIGO` es el número de 8 cifras que muestra
+la barra del visor (`ANDROID … · CÓDIGO …`); cada PC genera el suyo al
+instalarse. Tras 8 intentos fallidos desde un mismo equipo, el acceso se
+bloquea 5 minutos.
 
 El enlace VLC protegido de la genérica respeta **Detener todo**. La dirección
 RTSP directa de la cámara puede saltarse ese control; para apagarla también en
@@ -270,4 +315,4 @@ Tkinter para la pantalla, PyAarlo para Arlo y ONVIF local para el movimiento.
 
 Nombre: **Cámaras Toapanta**  
 Autor: **Jimmy Toapanta**  
-Versión: **1.5.5 — renovación segura de autenticación Arlo en PC**
+Versión: **1.6.1 — sesión Arlo de un solo ingreso, pantalla completa sin franjas y actualizaciones desde GitHub**

@@ -21,7 +21,6 @@ os.environ.setdefault(
 import cv2
 import imageio_ffmpeg
 import numpy as np
-import sounddevice as sd
 
 
 DISPLAY_FPS = 6
@@ -288,6 +287,10 @@ class AudioWorker:
                 if process.stdout is None:
                     raise RuntimeError("No se pudo abrir la salida de audio.")
 
+                # Importación diferida: si el equipo no tiene salida de audio
+                # (PortAudio), el video sigue funcionando.
+                import sounddevice as sd
+
                 with sd.RawOutputStream(
                     samplerate=self.SAMPLE_RATE,
                     channels=1,
@@ -365,41 +368,37 @@ class DemoWorker:
         if self._thread.is_alive():
             self._thread.join(timeout=2)
 
+    def _scene(self, width: int, height: int, tick: int, label: str, base: np.ndarray) -> np.ndarray:
+        y = np.linspace(0, 1, height, dtype=np.float32)[:, None, None]
+        shade = 0.55 + 0.45 * y
+        frame = np.broadcast_to(base, (height, width, 3)).copy()
+        frame = np.clip(frame.astype(np.float32) * shade, 0, 255).astype(np.uint8)
+        size = max(40, height // 5)
+        x = int((math.sin(tick / 22) + 1) * (width - size) / 2)
+        top = height // 2
+        cv2.rectangle(frame, (x, top), (x + size, top + size), (219, 225, 230), -1)
+        cv2.circle(frame, (x + size // 2, top - size // 3), size // 3, (219, 225, 230), -1)
+        scale = max(0.5, width / 960 * 1.2)
+        cv2.putText(frame, label, (int(24 * scale), int(52 * scale)),
+                    cv2.FONT_HERSHEY_SIMPLEX, scale, (245, 247, 250), 2, cv2.LINE_AA)
+        cv2.putText(frame, datetime.now().strftime("%d/%m/%Y  %H:%M:%S"),
+                    (int(24 * scale), height - int(22 * scale)),
+                    cv2.FONT_HERSHEY_SIMPLEX, scale * 0.6, (245, 247, 250), 2, cv2.LINE_AA)
+        return frame
+
     def _run(self) -> None:
         self._status_callback(VideoStatus(self.key, "online", "DEMO EN VIVO"))
-        width, height = 960, 540
         tick = 0
         base = np.array(self.COLORS.get(self.key, (65, 65, 65)), dtype=np.uint8)
         safe_title = self.title.replace(" · ", " - ")
         while not self._stop.wait(1 / DISPLAY_FPS):
-            y = np.linspace(0, 1, height, dtype=np.float32)[:, None, None]
-            shade = 0.55 + 0.45 * y
-            frame = np.broadcast_to(base, (height, width, 3)).copy()
-            frame = np.clip(frame.astype(np.float32) * shade, 0, 255).astype(np.uint8)
-
-            x = int((math.sin(tick / 22) + 1) * (width - 120) / 2)
-            cv2.rectangle(frame, (x, 260), (x + 120, 380), (219, 225, 230), -1)
-            cv2.circle(frame, (x + 60, 245), 42, (219, 225, 230), -1)
-            cv2.putText(
-                frame,
-                safe_title,
-                (44, 78),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.25,
-                (245, 247, 250),
-                2,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                frame,
-                datetime.now().strftime("%d/%m/%Y  %H:%M:%S"),
-                (44, height - 38),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.75,
-                (245, 247, 250),
-                2,
-                cv2.LINE_AA,
-            )
+            if self.key == "generica":
+                # Igual que la cámara real: dos lentes apiladas en 640 × 720.
+                upper = self._scene(640, 360, tick, safe_title + " - lente 1", base)
+                lower = self._scene(640, 360, tick + 40, safe_title + " - lente 2", base[::-1].copy())
+                frame = np.vstack((upper, lower))
+            else:
+                frame = self._scene(960, 540, tick, safe_title, base)
             self.frames.put(frame)
             tick += 1
 

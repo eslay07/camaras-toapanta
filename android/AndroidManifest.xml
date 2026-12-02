@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.jimmytoapanta.camaras"
-    android:versionCode="9"
-    android:versionName="1.3.3">
+    android:versionCode="10"
+    android:versionName="1.4.0">
     <uses-sdk
         android:minSdkVersion="23"
         android:targetSdkVersion="35" />
@@ -23,7 +23,7 @@
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -2,7 +2,10 @@ package com.jimmytoapanta.camaras;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.res.Configuration;
+import android.net.Uri;
+import android.os.Build;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -59,6 +62,9 @@ public final class MainActivity extends Activity {
     private TextView ptzStatus;
     private TextView connectionStatus;
     private Button privacyButton;
+    private Button fitButton;
+    private final UpdateChecker updateChecker = new UpdateChecker();
+    private boolean updateDialogShowing;
     private final Map<String, CameraTile> tiles = new HashMap<>();
     private boolean updatingControls;
     private boolean resumed;
@@ -68,6 +74,8 @@ public final class MainActivity extends Activity {
     private Boolean pendingPrivacyAction;
     private String fullscreenKey;
     private boolean globalFullscreen;
+    private long arloRetryDelayMs;
+    private boolean arloNeedsUser;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -163,6 +171,13 @@ public final class MainActivity extends Activity {
         Button settings = button("Configurar");
         settings.setOnClickListener(view -> showSettings());
         actions.addView(settings, buttonParams());
+        fitButton = button("");
+        fitButton.setOnClickListener(view -> cycleFitMode());
+        actions.addView(fitButton, buttonParams(dp(150)));
+        updateFitButton();
+        Button update = button("Actualizar");
+        update.setOnClickListener(view -> checkForUpdates(true));
+        actions.addView(update, buttonParams());
         privacyButton = button("Detener todo");
         privacyButton.setTextColor(Color.rgb(42, 7, 16));
         privacyButton.setBackground(solid(Color.rgb(251, 113, 133), 4));
@@ -279,12 +294,18 @@ public final class MainActivity extends Activity {
         );
         tiles.put(
                 "generica",
-                new CameraTile(this, "Cámara genérica", "H.265 · PCMA · PTZ")
+                new CameraTile(this, "Cámara genérica", "H.265 · PCMA · PTZ", true)
         );
         for (String key : AppConfig.KEYS) {
             CameraTile tile = tiles.get(key);
             if (tile != null) {
                 tile.setFullscreenAction(() -> enterCameraFullscreen(key));
+                tile.setFitMode(config.fitWindow());
+                // Mantener pulsado el video cambia el ajuste: Llenar / Completa / Estirar.
+                tile.setOnLongClickListener(view -> {
+                    cycleFitMode();
+                    return true;
+                });
             }
         }
 
@@ -424,7 +445,9 @@ public final class MainActivity extends Activity {
         );
         params.width = 0;
         params.height = 0;
-        params.setMargins(dp(3), dp(3), dp(3), dp(3));
+        // En pantalla completa la separación entre cámaras es de 1 px.
+        int margin = globalFullscreen ? 1 : dp(3);
+        params.setMargins(margin, margin, margin, margin);
         cameraGrid.addView(tile, params);
     }
 
@@ -604,7 +627,20 @@ public final class MainActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 : View.SYSTEM_UI_FLAG_VISIBLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // Sin esto Android deja una franja negra en el lado del notch o
+            // de la cámara frontal en horizontal.
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            int mode = enabled
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            if (attributes.layoutInDisplayCutoutMode != mode) {
+                attributes.layoutInDisplayCutoutMode = mode;
+                getWindow().setAttributes(attributes);
+            }
+        }
         getWindow().getDecorView().setSystemUiVisibility(flags);
+        applyFitMode();
     }
 
     private CameraTile.Resolver resolverFor(String key) {
@@ -612,8 +648,16 @@ public final class MainActivity extends Activity {
             return (renew, callback) ->
                     callback.onResult(config.genericUrl(), null);
         }
-        return (renew, callback) ->
-                arlo.resolve(key, renew, callback::onResult);
+        return (renew, callback) -> {
+            if (!arlo.isConnected()) {
+                // Token vencido o red recuperada: reconecta en silencio con la
+                // confianza guardada. El código solo se pide si Arlo lo exige.
+                connectArlo();
+                callback.onResult("", "Conectando con Arlo…");
+                return;
+            }
+            arlo.resolve(key, renew, callback::onResult);
+        };
     }
 
     private boolean audioFor(String key) {
@@ -630,6 +674,131 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean isFullscreenActive() {
+        return fullscreenKey != null || globalFullscreen;
+    }
+
+    private String currentFitMode() {
+        return isFullscreenActive() ? config.fitFullscreen() : config.fitWindow();
+    }
+
+    private static String fitLabel(String mode) {
+        if (CameraTile.FIT_FILL.equals(mode)) {
+            return "Llenar";
+        }
+        if (CameraTile.FIT_STRETCH.equals(mode)) {
+            return "Estirar";
+        }
+        return "Completa";
+    }
+
+    private void updateFitButton() {
+        if (fitButton != null) {
+            fitButton.setText("Ajuste: " + fitLabel(config.fitWindow()));
+        }
+    }
+
+    private void applyFitMode() {
+        String mode = currentFitMode();
+        for (CameraTile tile : tiles.values()) {
+            tile.setFitMode(mode);
+        }
+        updateFitButton();
+    }
+
+    /** Llenar (sin franjas) → Completa → Estirar, por separado para pantalla completa. */
+    private void cycleFitMode() {
+        String current = currentFitMode();
+        String next = CameraTile.FIT_FILL.equals(current)
+                ? CameraTile.FIT_COMPLETE
+                : (CameraTile.FIT_COMPLETE.equals(current)
+                        ? CameraTile.FIT_STRETCH
+                        : CameraTile.FIT_FILL);
+        config.saveFit(isFullscreenActive(), next);
+        applyFitMode();
+        Toast.makeText(
+                this,
+                "Ajuste: " + fitLabel(next)
+                        + (isFullscreenActive() ? " (pantalla completa)" : " (vista normal)"),
+                Toast.LENGTH_SHORT
+        ).show();
+    }
+
+    private void checkForUpdates(boolean manual) {
+        String current = installedVersion();
+        updateChecker.check(current, (release, error) -> {
+            config.saveUpdateCheck(System.currentTimeMillis(), null);
+            if (isFinishing()) {
+                return;
+            }
+            if (error != null) {
+                if (manual) {
+                    Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            if (release == null) {
+                if (manual) {
+                    Toast.makeText(
+                            this,
+                            "Cámaras Toapanta " + current + " está al día",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                }
+                return;
+            }
+            if (!manual && release.version.equals(config.skippedVersion())) {
+                return;
+            }
+            showUpdateDialog(current, release);
+        });
+    }
+
+    private void showUpdateDialog(String current, UpdateChecker.Release release) {
+        if (updateDialogShowing) {
+            return;
+        }
+        updateDialogShowing = true;
+        String notes = release.notes.length() > 700
+                ? release.notes.substring(0, 700) + "…"
+                : release.notes;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Actualización disponible")
+                .setMessage("Instalada: " + current + "\nNueva: " + release.version
+                        + (notes.isEmpty() ? "" : "\n\n" + notes)
+                        + "\n\nSe descargará el APK firmado desde GitHub. Android "
+                        + "pedirá confirmar la instalación; la configuración y la "
+                        + "sesión Arlo se conservan.")
+                .setPositiveButton("Descargar", (d, which) -> {
+                    try {
+                        startActivity(new Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(release.apkUrl)
+                        ));
+                    } catch (Exception exception) {
+                        Toast.makeText(
+                                this,
+                                "No se pudo abrir el navegador",
+                                Toast.LENGTH_LONG
+                        ).show();
+                    }
+                })
+                .setNegativeButton("Más tarde", null)
+                .setNeutralButton("Omitir versión", (d, which) ->
+                        config.saveUpdateCheck(System.currentTimeMillis(), release.version))
+                .create();
+        dialog.setOnDismissListener(ignored -> updateDialogShowing = false);
+        dialog.show();
+    }
+
+    private String installedVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+            return "0";
+        }
+    }
+
     private void reconnectAll() {
         if (privacyActive) {
             Toast.makeText(
@@ -643,11 +812,19 @@ public final class MainActivity extends Activity {
             tile.stop();
         }
         cameraGrid.postDelayed(() -> syncStreams(visibleKeys()), 400);
+        arloNeedsUser = false;
+        arloRetryDelayMs = 0;
         connectArlo();
     }
 
     private void connectArlo() {
         if (connectionStatus == null) {
+            return;
+        }
+        if (arloNeedsUser || codeDialogShowing) {
+            // Falta un código o una corrección del usuario: no se repiten
+            // intentos automáticos que enviarían más códigos o bloquearían
+            // la cuenta. Se reanuda con Reconectar o Configurar.
             return;
         }
         if (arlo.isConnected()) {
@@ -678,6 +855,7 @@ public final class MainActivity extends Activity {
     ) {
         arloBusy = false;
         if (needsCode) {
+            arloNeedsUser = true;
             connectionStatus.setTextColor(WARNING);
             connectionStatus.setText("ARLO REQUIERE CÓDIGO DE VERIFICACIÓN");
             showArloCodeDialog();
@@ -686,8 +864,14 @@ public final class MainActivity extends Activity {
         if (!connected) {
             connectionStatus.setTextColor(Color.rgb(251, 113, 133));
             connectionStatus.setText(message);
+            if (ArloDirectClient.isTransientMessage(message)) {
+                scheduleArloRetry();
+            } else {
+                arloNeedsUser = true;
+            }
             return;
         }
+        arloRetryDelayMs = 0;
         showArloConnected(message);
         if (pendingPrivacyAction != null) {
             sendArloPrivacy(pendingPrivacyAction);
@@ -695,6 +879,24 @@ public final class MainActivity extends Activity {
             restartArloTiles();
         }
     }
+
+    /** Reintenta la conexión Arlo tras un fallo de red, con espera creciente. */
+    private void scheduleArloRetry() {
+        if (!resumed || cameraGrid == null) {
+            return;
+        }
+        arloRetryDelayMs = arloRetryDelayMs <= 0
+                ? 10_000
+                : Math.min(arloRetryDelayMs * 2, 120_000);
+        cameraGrid.removeCallbacks(arloRetry);
+        cameraGrid.postDelayed(arloRetry, arloRetryDelayMs);
+    }
+
+    private final Runnable arloRetry = () -> {
+        if (resumed && !arlo.isConnected()) {
+            connectArlo();
+        }
+    };
 
     private void showArloConnected(String message) {
         connectionStatus.setTextColor(ACCENT);
@@ -725,7 +927,10 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Verificar cuenta Arlo")
                 .setMessage(
-                        "Escriba el código que Arlo envió al correo o teléfono configurado."
+                        "Escriba el código que Arlo envió al correo o teléfono configurado. "
+                                + "Solo se pide una vez por teléfono: después este "
+                                + "dispositivo queda registrado como de confianza, "
+                                + "aunque cierre la app o se corte la conexión."
                 )
                 .setView(code)
                 .setNegativeButton("Cancelar", null)
@@ -757,6 +962,7 @@ public final class MainActivity extends Activity {
                                     connectionStatus.setText(message);
                                     return;
                                 }
+                                arloNeedsUser = false;
                                 dialog.dismiss();
                                 handleArloLogin(true, false, message);
                             });
@@ -910,9 +1116,11 @@ public final class MainActivity extends Activity {
                             factor.getSelectedItem().toString(),
                             generic.getText().toString()
                     );
-                    if (!oldEmail.equalsIgnoreCase(newEmail)
-                            || !oldPassword.equals(newPassword)) {
-                        arlo.clearSession();
+                    boolean accountChanged = !oldEmail.equalsIgnoreCase(newEmail);
+                    if (accountChanged || !oldPassword.equals(newPassword)) {
+                        // Cambiar solo la contraseña conserva la confianza del
+                        // teléfono: Arlo no vuelve a pedir el código.
+                        arlo.clearSession(accountChanged);
                     }
                     reconnectAll();
                     Toast.makeText(
@@ -953,6 +1161,13 @@ public final class MainActivity extends Activity {
         if (cameraGrid != null) {
             syncStreams(visibleKeys());
             connectArlo();
+            if (System.currentTimeMillis() - config.lastUpdateCheck() > 20L * 3600_000L) {
+                cameraGrid.postDelayed(() -> {
+                    if (resumed) {
+                        checkForUpdates(false);
+                    }
+                }, 6000);
+            }
         }
     }
 
@@ -988,6 +1203,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (cameraGrid != null) {
+            cameraGrid.removeCallbacks(arloRetry);
+        }
         for (CameraTile tile : tiles.values()) {
             tile.stop();
         }

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import builtins
 import logging
+import pickle
+import re
 import shutil
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Dict, List, Optional
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import requests
@@ -36,10 +38,15 @@ class _ArloLoginCapture(logging.Handler):
 
 
 def _archive_stale_arlo_auth(storage: Path) -> bool:
-    """Aparta solo la confianza local vencida sin cerrar otros dispositivos."""
+    """Aparta solo las cookies de confianza vencidas.
+
+    session.pickle se conserva porque guarda el identificador estable de esta
+    PC (device_id). Si se borrara, Arlo vería un dispositivo nuevo y pediría
+    el código en cada renovación.
+    """
     stamp = time.strftime("%Y%m%d-%H%M%S")
     moved = False
-    for filename in ("session.pickle", "cookies.txt"):
+    for filename in ("cookies.txt",):
         source = storage / filename
         if not source.exists():
             continue
@@ -56,18 +63,40 @@ def _archive_stale_arlo_auth(storage: Path) -> bool:
     return moved
 
 
-def _should_renew_arlo_auth(messages: list[str]) -> bool:
-    """Renueva solo cuando falló la confianza local, no por red o contraseña."""
+_QUICK_START_REJECTED = re.compile(r"quick start failed:\s*(4\d\d)")
+
+
+def _should_renew_arlo_auth(messages: List[str]) -> bool:
+    """Renueva la confianza solo si Arlo la rechazó explícitamente (4xx).
+
+    Antes también se renovaba ante "token validation failed" o "pairing:
+    failed", que suelen ser cortes de red. Eso borraba las cookies de
+    confianza y obligaba a escribir el código en cada reconexión.
+    """
     details = " ".join(messages).casefold()
-    return any(
-        marker in details
-        for marker in (
-            "quick start failed",
-            "pairing: failed",
-            "token validation failed",
-            "browser not trusted",
-        )
-    )
+    return bool(_QUICK_START_REJECTED.search(details))
+
+
+_TRANSIENT_MARKERS = (
+    "429",
+    "dnserror",
+    "name resolution",
+    "connecttimeout",
+    "connectionerror",
+    "timed out",
+    "sslerror",
+    "tlserror",
+    "cloudflare",
+    " 500",
+    " 502",
+    " 503",
+    " 504",
+)
+
+
+def _is_transient_arlo_failure(messages: List[str]) -> bool:
+    details = " ".join(messages).casefold()
+    return any(marker in details for marker in _TRANSIENT_MARKERS)
 
 
 def _arlo_failure_message(
@@ -177,6 +206,10 @@ class StreamSpec:
     title: str
     source_factory: Callable[[], str]
     detail: str = ""
+
+
+class ArloTransientError(ConnectionError):
+    """Fallo de red o límite temporal de Arlo: se reintenta sin pedir código."""
 
 
 class StreamUnavailableError(ConnectionError):
@@ -344,6 +377,66 @@ def _persistent_arlo_storage() -> Path:
     return storage
 
 
+def _read_session_info(path: Path, username: str) -> dict:
+    try:
+        with path.open("rb") as handle:
+            info = pickle.load(handle)
+    except Exception:
+        return {"version": "2"}
+    if not isinstance(info, dict):
+        return {"version": "2"}
+    if info.get("version") != "2":
+        # Formato antiguo de PyAarlo: un único usuario sin clave.
+        info = {"version": "2", username: info} if "user_id" in info else {"version": "2"}
+    return info
+
+
+def stored_device_id(storage: Path, username: str) -> str:
+    entry = _read_session_info(storage / "session.pickle", username).get(username)
+    if isinstance(entry, dict):
+        return str(entry.get("device_id") or "")
+    return ""
+
+
+def ensure_device_id(storage: Path, username: str, device_id: str) -> str:
+    """Garantiza que PyAarlo use siempre el mismo identificador de esta PC.
+
+    Si session.pickle se perdió o se dañó, PyAarlo crearía un identificador
+    nuevo y Arlo avisaría "Arlo Web no reconoce este dispositivo", pidiendo
+    otra vez el código. Aquí se restaura el identificador guardado aparte en
+    config.json.
+    """
+    path = storage / "session.pickle"
+    info = _read_session_info(path, username)
+    entry = info.get(username)
+    if isinstance(entry, dict) and entry.get("device_id"):
+        return str(entry["device_id"])
+    if not device_id:
+        return ""
+    restored = {
+        "user_id": None,
+        "web_id": None,
+        "sub_id": None,
+        "token": None,
+        "expires_in": 0,
+        "browser_auth_code": None,
+        "device_id": device_id,
+    }
+    if isinstance(entry, dict):
+        restored.update({k: v for k, v in entry.items() if k in restored and v})
+        restored["device_id"] = device_id
+    info[username] = restored
+    try:
+        temporary = path.with_suffix(".tmp")
+        with temporary.open("wb") as handle:
+            pickle.dump(info, handle)
+        temporary.replace(path)
+        LOGGER.info("Se restauró el identificador Arlo de esta PC.")
+    except OSError:
+        LOGGER.warning("No se pudo restaurar el identificador Arlo de esta PC.")
+    return device_id
+
+
 class ArloSession:
     """Mantiene una sola sesión Arlo y genera URL nuevas para cada reconexión."""
 
@@ -352,10 +445,41 @@ class ArloSession:
         self._cameras: list[object] = []
         self._camera_locks: dict[str, threading.Lock] = {}
         self._stop_lock = threading.Lock()
+        self._user = ""
+        self._ask_second_factor: Optional[Callable[[str], str]] = None
+        self._second_factor_requested = False
+        self._original_input = builtins.input
+        self.device_id = ""
 
     @property
     def connected(self) -> bool:
-        return bool(self._arlo and self._arlo.is_connected)
+        return bool(self._arlo and self._arlo.is_connected and self._cameras)
+
+    def connected_as(self, user: str) -> bool:
+        """True si ya existe una sesión activa para esa cuenta (sin re-login)."""
+        return self.connected and self._user.casefold() == user.strip().casefold()
+
+    def _gui_input(self, prompt: str = "") -> str:
+        # PyAarlo pide el código con input(). El gancho queda instalado mientras
+        # la sesión existe: si PyAarlo vuelve a iniciar sesión en segundo plano
+        # (por un corte de red) el código se pide en la ventana, en vez de
+        # fallar en silencio con pythonw y reintentar sin fin.
+        self._second_factor_requested = True
+        ask = self._ask_second_factor
+        if ask is None:
+            return ""
+        return ask(prompt or "Código de verificación de Arlo")
+
+    def _install_input_hook(self, ask_second_factor: Callable[[str], str]) -> None:
+        self._ask_second_factor = ask_second_factor
+        if builtins.input is not self._gui_input:
+            self._original_input = builtins.input
+            builtins.input = self._gui_input
+
+    def _remove_input_hook(self) -> None:
+        if builtins.input is self._gui_input:
+            builtins.input = self._original_input
+        self._ask_second_factor = None
 
     def connect(
         self,
@@ -363,6 +487,7 @@ class ArloSession:
         password: str,
         ask_second_factor: Callable[[str], str],
         status: Callable[[str], None],
+        device_id: str = "",
     ) -> list[ArloCameraInfo]:
         if not config.usuario:
             return []
@@ -372,25 +497,16 @@ class ArloSession:
         self.stop()
         status("Iniciando sesión segura en Arlo…")
 
-        original_input = builtins.input
-        second_factor_requested = False
-
-        def gui_input(prompt: str = "") -> str:
-            nonlocal second_factor_requested
-            second_factor_requested = True
-            return ask_second_factor(prompt or "Código de verificación de Arlo")
-
-        builtins.input = gui_input
+        self._second_factor_requested = False
+        self._install_input_hook(ask_second_factor)
         capture = _ArloLoginCapture()
         pyaarlo_logger = logging.getLogger("pyaarlo")
         pyaarlo_logger.addHandler(capture)
         session_renewed = False
         try:
             storage = _persistent_arlo_storage()
-            had_saved_auth = any(
-                (storage / filename).exists()
-                for filename in ("session.pickle", "cookies.txt")
-            )
+            ensure_device_id(storage, config.usuario, device_id)
+            had_saved_auth = (storage / "cookies.txt").exists()
 
             try:
                 import curl_cffi  # noqa: F401
@@ -432,28 +548,37 @@ class ArloSession:
                 if (
                     (not self._arlo or not self._arlo.is_connected)
                     and had_saved_auth
-                    and not second_factor_requested
+                    and not self._second_factor_requested
                     and _should_renew_arlo_auth(capture.messages)
                 ):
                     self.stop()
+                    self._install_input_hook(ask_second_factor)
                     if _archive_stale_arlo_auth(storage):
                         session_renewed = True
                         capture.messages.clear()
-                        status("La confianza de esta PC venció; renovando sesión Arlo…")
+                        status("Arlo pidió confirmar esta PC una vez; renovando…")
                         self._arlo = create_arlo()
             finally:
                 pyaarlo_cfg.platform.system = original_system
         finally:
             pyaarlo_logger.removeHandler(capture)
-            builtins.input = original_input
+        second_factor_requested = self._second_factor_requested
 
         if not self._arlo or not self._arlo.is_connected:
             self.stop()
-            raise ConnectionError(
-                _arlo_failure_message(
-                    capture.messages, second_factor_requested, session_renewed
-                )
+            message = _arlo_failure_message(
+                capture.messages, second_factor_requested, session_renewed
             )
+            if not second_factor_requested and _is_transient_arlo_failure(
+                capture.messages
+            ):
+                raise ArloTransientError(message)
+            raise ConnectionError(message)
+        self._user = config.usuario
+        try:
+            self.device_id = stored_device_id(_persistent_arlo_storage(), config.usuario)
+        except OSError:
+            self.device_id = ""
 
         self._cameras = list(self._arlo.cameras)
         if not self._cameras:
@@ -465,7 +590,12 @@ class ArloSession:
             for index, camera in enumerate(self._cameras)
         }
 
-        infos: list[ArloCameraInfo] = []
+        infos = self.camera_infos()
+        status(f"Arlo conectado: {len(infos)} cámara(s).")
+        return infos
+
+    def camera_infos(self) -> List[ArloCameraInfo]:
+        infos: List[ArloCameraInfo] = []
         for camera in self._cameras:
             battery = getattr(camera, "battery_level", None)
             infos.append(
@@ -480,7 +610,6 @@ class ArloSession:
                     ),
                 )
             )
-        status(f"Arlo conectado: {len(infos)} cámara(s).")
         return infos
 
     def build_streams(self, preferred_names: list[str]) -> list[StreamSpec]:
@@ -545,9 +674,15 @@ class ArloSession:
                 errors.append(name)
         return changed, errors
 
+    def close(self) -> None:
+        """Cierre definitivo al salir: retira el gancho de input()."""
+        self.stop()
+        self._remove_input_hook()
+
     def stop(self) -> None:
         with self._stop_lock:
             self._cameras = []
+            self._user = ""
             arlo, self._arlo = self._arlo, None
             if arlo is not None:
                 try:

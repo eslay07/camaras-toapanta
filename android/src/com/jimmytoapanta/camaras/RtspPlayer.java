@@ -43,6 +43,8 @@ final class RtspPlayer {
     interface Listener {
         void onStatus(String message);
         void onError(String message);
+        /** Tamaño real del video para aplicar el ajuste de pantalla. */
+        void onVideoSize(int width, int height);
     }
 
     private final String streamUrl;
@@ -138,12 +140,14 @@ final class RtspPlayer {
             }
 
             int[] videoSize = videoSizeHint(uri, sdp.video);
+            listener.onVideoSize(videoSize[0], videoSize[1]);
             video = new VideoDecoder(
                     sdp.video,
                     surface,
                     videoSize[0],
                     videoSize[1]
             );
+            video.setSizeListener(listener);
             String session = null;
             int videoChannel = 0;
             int audioChannel = -1;
@@ -254,6 +258,8 @@ final class RtspPlayer {
                 }
                 return false;
             });
+            fallback.setOnVideoSizeChangedListener((player, width, height) ->
+                    listener.onVideoSize(width, height));
             fallback.setDataSource(streamUrl);
             fallback.setSurface(surface);
             fallback.setVolume(audioEnabled ? 1f : 0f, audioEnabled ? 1f : 0f);
@@ -666,6 +672,11 @@ final class RtspPlayer {
         private long accessTimestamp = -1;
         private long accessPresentationUs;
         private volatile boolean renderedFrame;
+        private Listener sizeListener;
+
+        void setSizeListener(Listener listener) {
+            sizeListener = listener;
+        }
 
         VideoDecoder(
                 Track track,
@@ -887,12 +898,35 @@ final class RtspPlayer {
                         if (picture) {
                             renderedFrame = true;
                         }
-                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
-                            || outputIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        reportOutputSize();
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
                         continue;
                     } else {
                         break;
                     }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        private void reportOutputSize() {
+            Listener target = sizeListener;
+            if (target == null) {
+                return;
+            }
+            try {
+                MediaFormat format = codec.getOutputFormat();
+                int width = format.getInteger(MediaFormat.KEY_WIDTH);
+                int height = format.getInteger(MediaFormat.KEY_HEIGHT);
+                if (format.containsKey("crop-right") && format.containsKey("crop-left")) {
+                    width = format.getInteger("crop-right") - format.getInteger("crop-left") + 1;
+                }
+                if (format.containsKey("crop-bottom") && format.containsKey("crop-top")) {
+                    height = format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1;
+                }
+                if (width > 0 && height > 0) {
+                    target.onVideoSize(width, height);
                 }
             } catch (Exception ignored) {
             }

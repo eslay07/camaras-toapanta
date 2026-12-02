@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -19,6 +20,14 @@ GENERIC_MAIN_URLS = {
     "rtsp://192.0.2.10:554/",
 }
 GENERIC_LIGHT_URL = "rtsp://192.0.2.10:554/live/ch00_1"
+# Código que se publicó por error como valor predeterminado en versiones
+# anteriores. Si una instalación lo conserva, se sustituye por uno aleatorio.
+PUBLIC_DEFAULT_BRIDGE_CODES = {"871066", ""}
+FIT_MODES = ("llenar", "completo", "estirar")
+
+
+def new_bridge_code() -> str:
+    return f"{secrets.randbelow(10**8):08d}"
 
 
 def app_data_dir() -> Path:
@@ -61,8 +70,17 @@ class AppConfig:
     camara_secundaria: str = "arlo2"
     audio_habilitado: bool = False
     privacidad: bool = False
-    android_codigo: str = "871066"
+    android_codigo: str = field(default_factory=new_bridge_code)
     android_puerto: int = 8765
+    ajuste_video: str = "llenar"      # pantalla completa
+    ajuste_ventana: str = "completo"  # ventana normal
+    buscar_actualizaciones: bool = True
+    ultima_revision_actualizacion: float = 0.0
+    version_omitida: str = ""
+    version_instalada: str = ""
+    ultimo_intento_actualizacion: str = ""
+    hora_intento_actualizacion: float = 0.0
+    arlo_device_id: str = ""
 
     @property
     def completa(self) -> bool:
@@ -101,7 +119,19 @@ def load_config() -> AppConfig:
     if secundaria not in valid_keys:
         secundaria = "arlo2"
 
-    return AppConfig(
+    needs_save = False
+    bridge_code = str(raw.get("android_codigo", "")).strip()[:12]
+    if bridge_code in PUBLIC_DEFAULT_BRIDGE_CODES or not bridge_code.isdigit():
+        bridge_code = new_bridge_code()
+        needs_save = True
+    ajuste = str(raw.get("ajuste_video", "llenar")).lower()
+    if ajuste not in FIT_MODES:
+        ajuste = "llenar"
+    ajuste_ventana = str(raw.get("ajuste_ventana", "completo")).lower()
+    if ajuste_ventana not in FIT_MODES:
+        ajuste_ventana = "completo"
+
+    config = AppConfig(
         arlo=ArloConfig(
             usuario=str(arlo.get("usuario", "")),
             segundo_factor=str(arlo.get("segundo_factor", "email")).lower(),
@@ -119,9 +149,41 @@ def load_config() -> AppConfig:
         camara_secundaria=secundaria,
         audio_habilitado=bool(raw.get("audio_habilitado", False)),
         privacidad=bool(raw.get("privacidad", False)),
-        android_codigo=str(raw.get("android_codigo", "871066"))[:12] or "871066",
-        android_puerto=int(raw.get("android_puerto", 8765)),
+        android_codigo=bridge_code,
+        android_puerto=_safe_int(raw.get("android_puerto", 8765), 8765),
+        ajuste_video=ajuste,
+        ajuste_ventana=ajuste_ventana,
+        buscar_actualizaciones=bool(raw.get("buscar_actualizaciones", True)),
+        ultima_revision_actualizacion=_safe_float(
+            raw.get("ultima_revision_actualizacion", 0.0)
+        ),
+        version_omitida=str(raw.get("version_omitida", ""))[:40],
+        version_instalada=str(raw.get("version_instalada", ""))[:40],
+        ultimo_intento_actualizacion=str(raw.get("ultimo_intento_actualizacion", ""))[:40],
+        hora_intento_actualizacion=_safe_float(raw.get("hora_intento_actualizacion", 0.0)),
+        arlo_device_id=str(raw.get("arlo_device_id", ""))[:64],
     )
+    if needs_save:
+        try:
+            save_config(config)
+        except OSError:
+            pass
+    return config
+
+
+def _safe_int(value: Any, fallback: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return number if 1024 <= number <= 65535 else fallback
+
+
+def _safe_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def save_config(config: AppConfig) -> None:

@@ -73,6 +73,39 @@ final class AppConfig {
         return preferences.getBoolean("audio", false);
     }
 
+    /** Ajuste del video en pantalla completa: llenar (por defecto), completo o estirar. */
+    String fitFullscreen() {
+        return preferences.getString("fit_fullscreen", CameraTile.FIT_FILL);
+    }
+
+    /** Ajuste del video en la vista normal (con controles). */
+    String fitWindow() {
+        return preferences.getString("fit_window", CameraTile.FIT_COMPLETE);
+    }
+
+    void saveFit(boolean fullscreen, String mode) {
+        preferences.edit()
+                .putString(fullscreen ? "fit_fullscreen" : "fit_window", mode)
+                .apply();
+    }
+
+    long lastUpdateCheck() {
+        return preferences.getLong("last_update_check", 0L);
+    }
+
+    void saveUpdateCheck(long time, String skippedVersion) {
+        SharedPreferences.Editor editor = preferences.edit()
+                .putLong("last_update_check", time);
+        if (skippedVersion != null) {
+            editor.putString("skipped_version", skippedVersion);
+        }
+        editor.apply();
+    }
+
+    String skippedVersion() {
+        return preferences.getString("skipped_version", "");
+    }
+
     boolean privacyEnabled() {
         return preferences.getBoolean("privacy", false);
     }

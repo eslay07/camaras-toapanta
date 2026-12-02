@@ -2,6 +2,8 @@
 setlocal
 cd /d "%~dp0"
 title Instalador - Camaras Toapanta
+set "NO_PAUSE="
+if /i "%~1"=="/silencioso" set "NO_PAUSE=1"
 
 where py >nul 2>nul
 if errorlevel 1 (
@@ -9,14 +11,14 @@ if errorlevel 1 (
   if errorlevel 1 (
     echo No se encontro Python.
     echo En Windows 7 instale Python 3.8.10 de 64 bits.
-    pause
+    if not defined NO_PAUSE pause
     exit /b 1
   )
   python -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 8) else 1)" >nul 2>nul
   if errorlevel 1 (
     echo El comando python no corresponde a Python 3.8.
     echo En Windows 7 instale Python 3.8.10 de 64 bits.
-    pause
+    if not defined NO_PAUSE pause
     exit /b 1
   )
   set "PY_COMMAND=python"
@@ -49,7 +51,7 @@ if not defined PY_VERSION (
 if not defined PY_VERSION (
   echo No se encontro una version compatible de Python.
   echo Use Python 3.8.10 en Windows 7 o Python 3.10-3.12 en Windows moderno.
-  pause
+  if not defined NO_PAUSE pause
   exit /b 1
 )
 
@@ -97,13 +99,13 @@ if errorlevel 1 goto modern_python
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r "requirements-py38-win7.txt"
 if errorlevel 1 (
   echo No se pudieron instalar los componentes para Windows 7.
-  pause
+  if not defined NO_PAUSE pause
   exit /b 1
 )
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --no-deps "pyaarlo==0.8.0.22"
 if errorlevel 1 (
   echo No se pudo instalar el acceso Arlo.
-  pause
+  if not defined NO_PAUSE pause
   exit /b 1
 )
 goto installation_complete
@@ -112,14 +114,14 @@ goto installation_complete
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r "requirements.txt"
 if errorlevel 1 (
   echo No se pudieron instalar los componentes del visor.
-  pause
+  if not defined NO_PAUSE pause
   exit /b 1
 )
 
 :installation_complete
 echo.
 echo Instalacion terminada. Ya puede abrir CAMARAS_TOAPANTA.bat
-pause
+if not defined NO_PAUSE pause
 exit /b 0
 
 :venv_error
@@ -127,5 +129,5 @@ echo.
 echo No se pudo crear o reparar el entorno privado de Python.
 echo Cierre otras ventanas de Camaras Toapanta y vuelva a ejecutar este archivo.
 echo En Windows 7 use Python 3.8.10 de 64 bits.
-pause
+if not defined NO_PAUSE pause
 exit /b 1
