@@ -1,13 +1,17 @@
-# Publica una actualización del cliente de PC.
-# Uso: crear y subir una etiqueta "pc-vX.Y.Z" que coincida con
-# pc/visor_camaras/__init__.py. Las PC instaladas la detectan con
-# "Buscar actualización" o al abrir el visor (una vez al día).
+# Publica automáticamente el cliente de PC.
+#
+# Cada push a main que cambie pc/ revisa pc/visor_camaras/__init__.py: si la
+# versión (p. ej. 1.6.2) todavía no tiene release "pc-v1.6.2", compila con
+# Python 3.8 (Windows 7) y 3.12 (Windows 10/11), empaqueta la carpeta pc y
+# crea la release. Las PC instaladas la detectan y se actualizan al abrir el
+# visor. Para publicar basta con subir la versión y hacer push.
 name: Publicar PC
 
 on:
   push:
-    tags:
-      - "pc-v*"
+    branches: [main]
+    paths: ["pc/**", ".github/workflows/publicar-pc.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,7 +21,6 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        # 3.8 = Windows 7 SP1 (Python 3.8.10); 3.12 = Windows 10/11.
         python: ["3.8", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -26,31 +29,44 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Compilar módulos
         run: python -m compileall -q pc
-      - name: Comprobar versión y etiqueta
-        run: |
-          VERSION=$(python -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('pc/visor_camaras/__init__.py',encoding='utf-8').read()).group(1))")
-          test "pc-v$VERSION" = "${GITHUB_REF_NAME}" || { echo "La etiqueta ${GITHUB_REF_NAME} no coincide con la versión $VERSION"; exit 1; }
 
   publicar:
     needs: verificar
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Empaquetar carpeta pc
+      - name: Leer versión
+        id: version
         run: |
-          VERSION="${GITHUB_REF_NAME#pc-v}"
-          NAME="Camaras_Toapanta_PC_v${VERSION}.zip"
-          cd pc
-          zip -r "../${NAME}" . -x ".venv/*" "*__pycache__*" "*.pyc" "*.log"
-          echo "ZIP_NAME=${NAME}" >> "$GITHUB_ENV"
-      - name: Crear release
+          VERSION=$(python3 -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('pc/visor_camaras/__init__.py',encoding='utf-8').read()).group(1))")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=pc-v${VERSION}" >> "$GITHUB_OUTPUT"
+      - name: Comprobar si ya está publicada
+        id: existe
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "${ZIP_NAME}" --clobber
+          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "publicada=si" >> "$GITHUB_OUTPUT"
+            echo "La versión ${{ steps.version.outputs.version }} ya estaba publicada."
           else
-            gh release create "${GITHUB_REF_NAME}" "${ZIP_NAME}" \
-              --title "Cámaras Toapanta PC ${GITHUB_REF_NAME#pc-v}" \
-              --notes-file pc/NOTAS_VERSION.md
+            echo "publicada=no" >> "$GITHUB_OUTPUT"
           fi
+      - name: Empaquetar carpeta pc
+        if: steps.existe.outputs.publicada == 'no'
+        run: |
+          NAME="Camaras_Toapanta_PC_v${{ steps.version.outputs.version }}.zip"
+          cd pc
+          # cmd.exe necesita CRLF en los .bat
+          for f in *.bat; do sed -i 's/\r$//; s/$/\r/' "$f"; done
+          zip -r "../${NAME}" . -x ".venv/*" "*__pycache__*" "*.pyc" "*.log"
+          echo "ZIP_NAME=${NAME}" >> "$GITHUB_ENV"
+      - name: Crear release
+        if: steps.existe.outputs.publicada == 'no'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" "${ZIP_NAME}" \
+            --target "${GITHUB_SHA}" \
+            --title "Cámaras Toapanta PC ${{ steps.version.outputs.version }}" \
+            --notes-file pc/NOTAS_VERSION.md

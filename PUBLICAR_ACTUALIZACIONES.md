@@ -25,19 +25,20 @@ probar antes de enviarlas a todos los equipos.
    py -3.12 -m compileall pc
    ```
 
-4. Haga commit, cree la etiqueta y súbala:
+4. Haga commit y push a `main`:
 
    ```bat
-   git tag pc-v1.6.1
-   git push origin main pc-v1.6.1
+   git commit -am "pc: versión 1.6.2"
+   git push origin main
    ```
 
-5. El flujo `.github/workflows/publicar-pc.yml` compila con Python 3.8 y 3.12,
-   verifica que la etiqueta coincida con la versión, empaqueta la carpeta `pc`
-   y crea la release.
+5. El flujo `.github/workflows/publicar-pc.yml` compila con Python 3.8 y 3.12
+   y, si la versión todavía no tiene release `pc-vX.Y.Z`, empaqueta la carpeta
+   `pc` y crea la release automáticamente. No hace falta crear etiquetas a mano.
+   Si la versión no cambió, no publica nada.
 
-En cada PC: **Buscar actualización** (o la revisión automática diaria) →
-**Sí**. El visor se cierra, copia los archivos nuevos sobre su carpeta (sin
+En cada PC, al abrir el visor (sin intervención), o con **Buscar
+actualización**: el visor se cierra, copia los archivos nuevos sobre su carpeta (sin
 tocar `.venv`), ejecuta `INSTALAR_UNA_VEZ.bat /silencioso` para instalar
 componentes nuevos si los hay, y vuelve a abrirse.
 
