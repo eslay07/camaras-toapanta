@@ -10,7 +10,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import requests
@@ -87,11 +87,55 @@ _TRANSIENT_MARKERS = (
     "sslerror",
     "tlserror",
     "cloudflare",
+    " 403",
     " 500",
     " 502",
     " 503",
     " 504",
+    "error de conexión",
 )
+
+
+# Métodos de conexión, en orden. "arlo" es el agente de la app oficial de Arlo
+# (el mismo que usa la app Android de este proyecto). Antes se usaba un agente
+# "Chrome 133 en Linux" con huella TLS de otro Chrome: esa incoherencia hace
+# que la protección web de Arlo (Cloudflare) responda 403, sobre todo en
+# Windows 7, donde curl_cffi 0.7.4 solo imita Chrome 124.
+CONNECTION_STRATEGIES: Tuple[Tuple[str, str, str], ...] = (
+    ("curl_cffi", "chrome", "arlo"),
+    ("curl_cffi", "safari17_0", "arlo"),
+    ("cloudscraper", "", "arlo"),
+    ("curl_cffi", "chrome", "linux"),
+)
+
+
+def _curl_cffi_available() -> bool:
+    try:
+        import curl_cffi  # noqa: F401
+    except (ImportError, OSError):
+        return False
+    return True
+
+
+def _ordered_strategies(preferred: int) -> List[Tuple[int, Tuple[str, str, str]]]:
+    indexed = list(enumerate(CONNECTION_STRATEGIES))
+    if not _curl_cffi_available():
+        indexed = [item for item in indexed if item[1][0] != "curl_cffi"]
+    indexed.sort(key=lambda item: 0 if item[0] == preferred else 1)
+    return indexed
+
+
+def _blocked_by_web_protection(messages: List[str]) -> bool:
+    details = " ".join(messages).casefold()
+    return any(
+        marker in details
+        for marker in ("403", "cloudflare", "1020", "error de conexión")
+    )
+
+
+def _http_codes(messages: List[str]) -> str:
+    codes = sorted(set(re.findall(r"failed: (\d{3})", " ".join(messages))))
+    return ", ".join(codes)
 
 
 def _is_transient_arlo_failure(messages: List[str]) -> bool:
@@ -130,8 +174,8 @@ def _arlo_failure_message(
         )
     if "403" in details or "cloudflare" in details:
         return (
-            "La protección web de Arlo rechazó temporalmente esta PC. "
-            "Espere unos minutos y vuelva a intentar sin VPN ni proxy."
+            "La protección web de Arlo rechazó la conexión de esta PC. Se "
+            "probaron métodos alternativos; se reintentará en 15 minutos."
         )
     if "401" in details:
         return (
@@ -450,6 +494,7 @@ class ArloSession:
         self._second_factor_requested = False
         self._original_input = builtins.input
         self.device_id = ""
+        self.connection_strategy = 0
 
     @property
     def connected(self) -> bool:
@@ -488,6 +533,7 @@ class ArloSession:
         ask_second_factor: Callable[[str], str],
         status: Callable[[str], None],
         device_id: str = "",
+        preferred_strategy: int = 0,
     ) -> list[ArloCameraInfo]:
         if not config.usuario:
             return []
@@ -508,22 +554,15 @@ class ArloSession:
             ensure_device_id(storage, config.usuario, device_id)
             had_saved_auth = (storage / "cookies.txt").exists()
 
-            try:
-                import curl_cffi  # noqa: F401
-
-                http_backend = "curl_cffi"
-            except (ImportError, OSError):
-                http_backend = "cloudscraper"
-                status("Compatibilidad web reducida; usando conexión alternativa…")
-
             # PyAarlo 0.8 ignora storage_dir en Windows y usa TEMP\.aarlo.
             # Durante la creación se evita esa rama para que token, cookies e ID
             # del dispositivo permanezcan en AppData entre reinicios.
             original_system = pyaarlo_cfg.platform.system
             pyaarlo_cfg.platform.system = lambda: "CamarasToapanta"
 
-            def create_arlo() -> PyArlo:
-                return PyArlo(
+            def create_arlo(strategy: Tuple[str, str, str]) -> Optional[PyArlo]:
+                backend, impersonate, agent = strategy
+                options = dict(
                     username=config.usuario,
                     password=password,
                     tfa_source="console",
@@ -532,9 +571,8 @@ class ArloSession:
                     storage_dir=str(storage),
                     save_session=True,
                     save_state=True,
-                    http_backend=http_backend,
-                    curl_cffi_impersonate="chrome",
-                    user_agent="linux",
+                    http_backend=backend,
+                    user_agent=agent,
                     wait_for_initial_setup=True,
                     library_days=0,
                     no_media_upload=True,
@@ -542,22 +580,61 @@ class ArloSession:
                     synchronous_mode=True,
                     request_timeout=20,
                 )
+                if impersonate:
+                    options["curl_cffi_impersonate"] = impersonate
+                try:
+                    return PyArlo(**options)
+                except Exception as exc:
+                    capture.messages.append(f"error de conexión: {exc.__class__.__name__}")
+                    LOGGER.warning(
+                        "Arlo: el método %s/%s falló: %s",
+                        backend,
+                        impersonate or "-",
+                        exc.__class__.__name__,
+                    )
+                    return None
 
+            strategies = _ordered_strategies(preferred_strategy)
             try:
-                self._arlo = create_arlo()
-                if (
-                    (not self._arlo or not self._arlo.is_connected)
-                    and had_saved_auth
-                    and not self._second_factor_requested
-                    and _should_renew_arlo_auth(capture.messages)
-                ):
+                for position, (index, strategy) in enumerate(strategies):
+                    if position:
+                        status("Arlo bloqueó la conexión; probando otro método seguro…")
+                        time.sleep(4)
+                        capture.messages.clear()
+                    LOGGER.info(
+                        "Arlo: inicio de sesión con %s/%s, agente %s.",
+                        strategy[0],
+                        strategy[1] or "-",
+                        strategy[2],
+                    )
+                    self._arlo = create_arlo(strategy)
+                    if self._arlo is not None and self._arlo.is_connected:
+                        self.connection_strategy = index
+                        break
+                    if (
+                        had_saved_auth
+                        and not self._second_factor_requested
+                        and _should_renew_arlo_auth(capture.messages)
+                    ):
+                        self.stop()
+                        self._install_input_hook(ask_second_factor)
+                        if _archive_stale_arlo_auth(storage):
+                            session_renewed = True
+                            capture.messages.clear()
+                            status("Arlo pidió confirmar esta PC una vez; renovando…")
+                            self._arlo = create_arlo(strategy)
+                            if self._arlo is not None and self._arlo.is_connected:
+                                self.connection_strategy = index
+                        break
+                    # Solo se cambia de método cuando la protección web de
+                    # Arlo (Cloudflare) rechazó la conexión. Con un código,
+                    # una contraseña incorrecta o un límite 429 se detiene.
+                    if self._second_factor_requested or not _blocked_by_web_protection(
+                        capture.messages
+                    ):
+                        break
                     self.stop()
                     self._install_input_hook(ask_second_factor)
-                    if _archive_stale_arlo_auth(storage):
-                        session_renewed = True
-                        capture.messages.clear()
-                        status("Arlo pidió confirmar esta PC una vez; renovando…")
-                        self._arlo = create_arlo()
             finally:
                 pyaarlo_cfg.platform.system = original_system
         finally:
@@ -569,10 +646,19 @@ class ArloSession:
             message = _arlo_failure_message(
                 capture.messages, second_factor_requested, session_renewed
             )
+            codes = _http_codes(capture.messages)
+            if codes:
+                message += f" (código Arlo {codes})"
             if not second_factor_requested and _is_transient_arlo_failure(
                 capture.messages
             ):
-                raise ArloTransientError(message)
+                error = ArloTransientError(message)
+                if _blocked_by_web_protection(capture.messages) or "429" in " ".join(
+                    capture.messages
+                ):
+                    # Reintentar enseguida mantiene el bloqueo: se espera más.
+                    error.retry_after = 15 * 60
+                raise error
             raise ConnectionError(message)
         self._user = config.usuario
         try:

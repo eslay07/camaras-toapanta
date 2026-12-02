@@ -1471,13 +1471,15 @@ class SecurityApp:
                     self._ask_second_factor_from_worker,
                     lambda message: self.events.put(("global", (message, WARNING))),
                     device_id=self.config.arlo_device_id,
+                    preferred_strategy=self.config.arlo_conexion,
                 )
             specs = self.arlo.build_streams(self.config.arlo.nombres_camaras)
             self.events.put(("arlo_ready", (infos, specs)))
         except Exception as exc:
             message = self._safe_error(exc)
             transient = isinstance(exc, ArloTransientError)
-            self.events.put(("arlo_error", (message, transient)))
+            retry_after = int(getattr(exc, "retry_after", 0) or 0)
+            self.events.put(("arlo_error", (message, transient, retry_after)))
 
     @staticmethod
     def _safe_error(exc: Exception) -> str:
@@ -1541,6 +1543,10 @@ class SecurityApp:
         infos: list[ArloCameraInfo],
         specs: list[StreamSpec],
     ) -> None:
+        if self.arlo.connection_strategy != self.config.arlo_conexion:
+            # Se recuerda el método que Arlo aceptó para usarlo primero.
+            self.config.arlo_conexion = self.arlo.connection_strategy
+            save_config(self.config)
         if self.arlo.device_id and self.arlo.device_id != self.config.arlo_device_id:
             # Copia de seguridad del identificador de esta PC ante Arlo.
             self.config.arlo_device_id = self.arlo.device_id
@@ -1749,7 +1755,7 @@ class SecurityApp:
             infos, specs = payload
             self._handle_arlo_ready(infos, specs)
         elif event_type == "arlo_error":
-            message, transient = payload
+            message, transient, retry_after = payload
             self._connecting = False
             for key in ("arlo1", "arlo2"):
                 self.panels[key].clear("No fue posible conectar con Arlo")
@@ -1757,9 +1763,10 @@ class SecurityApp:
             if transient:
                 # Corte de red o límite temporal: se reintenta solo, sin
                 # ventanas emergentes y sin pedir un código nuevo.
-                delay = self._schedule_arlo_retry()
+                delay = self._schedule_arlo_retry(retry_after)
                 self._set_global(
-                    f"Arlo: {message} · reintento automático en {delay} s",
+                    f"Arlo: {message} · reintento automático en "
+                    + (f"{delay // 60} min" if delay >= 120 else f"{delay} s"),
                     WARNING,
                 )
                 return
@@ -1879,9 +1886,11 @@ class SecurityApp:
 
         threading.Thread(target=installer, name="Descargar-Actualizacion", daemon=True).start()
 
-    def _schedule_arlo_retry(self) -> int:
+    def _schedule_arlo_retry(self, minimum: int = 0) -> int:
         self._cancel_arlo_retry()
         self._arlo_retry_delay = min(max(30, self._arlo_retry_delay * 2), 600)
+        if minimum:
+            self._arlo_retry_delay = max(self._arlo_retry_delay, minimum)
         self._arlo_retry_job = self.root.after(
             self._arlo_retry_delay * 1000, self._retry_arlo
         )

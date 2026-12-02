@@ -26,9 +26,9 @@ Actualmente el sistema trabaja con dos cámaras Arlo y una cámara IP genérica 
 
 | Componente | Versión | Estado |
 |---|---:|---|
-| Cliente para PC (Windows 10/11 y Windows 7) | 1.6.1 | Principal |
+| Cliente para PC (Windows 10/11 y Windows 7) | 1.6.2 | Principal |
 | Cliente Android | 1.4.0 | Funcional e independiente |
-| Windows 7 SP1 + Python 3.8.10 | 1.6.1 | Incluido en la línea principal |
+| Windows 7 SP1 + Python 3.8.10 | 1.6.2 | Incluido en la línea principal |
 | Licencia | MIT | Activa |
 
 El código fuente público no incluye credenciales, sesiones, APK firmados, entornos virtuales ni datos reales de la red doméstica.
@@ -150,7 +150,7 @@ Los README dentro de `pc/` y `android/` contienen información específica de ca
 
 En Windows reciente se puede utilizar Python 3.10, 3.11 o 3.12.
 
-Windows 7 SP1 utiliza Python 3.8.10 de 64 bits. Desde la versión 1.6.1 ya no es
+Windows 7 SP1 utiliza Python 3.8.10 de 64 bits. Desde la versión 1.6.2 ya no es
 una rama separada: el mismo código funciona en ambos sistemas y el instalador
 elige `requirements-py38-win7.txt` (versiones fijas para Windows 7) o
 `requirements.txt` según el Python detectado. Todo el código del cliente de PC
@@ -313,7 +313,7 @@ android-v1.3.3
 pc-windows7-v1.5.5
 ```
 
-A partir de 1.6.1 se publica una sola línea para PC (`pc-vX.Y.Z`, válida para
+A partir de 1.6.2 se publica una sola línea para PC (`pc-vX.Y.Z`, válida para
 Windows 7 y Windows 10/11) y otra para Android (`android-vX.Y.Z`). Las
 aplicaciones instaladas buscan esas etiquetas en GitHub Releases para
 actualizarse. El procedimiento está en

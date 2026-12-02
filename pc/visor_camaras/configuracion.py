@@ -81,6 +81,7 @@ class AppConfig:
     ultimo_intento_actualizacion: str = ""
     hora_intento_actualizacion: float = 0.0
     arlo_device_id: str = ""
+    arlo_conexion: int = 0
 
     @property
     def completa(self) -> bool:
@@ -162,6 +163,7 @@ def load_config() -> AppConfig:
         ultimo_intento_actualizacion=str(raw.get("ultimo_intento_actualizacion", ""))[:40],
         hora_intento_actualizacion=_safe_float(raw.get("hora_intento_actualizacion", 0.0)),
         arlo_device_id=str(raw.get("arlo_device_id", ""))[:64],
+        arlo_conexion=_safe_small_int(raw.get("arlo_conexion", 0)),
     )
     if needs_save:
         try:
@@ -177,6 +179,14 @@ def _safe_int(value: Any, fallback: int) -> int:
     except (TypeError, ValueError):
         return fallback
     return number if 1024 <= number <= 65535 else fallback
+
+
+def _safe_small_int(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if 0 <= number < 10 else 0
 
 
 def _safe_float(value: Any) -> float:

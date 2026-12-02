@@ -56,7 +56,7 @@ PyAarlo para imitar correctamente un navegador y, si la confianza guardada de
 esta PC venció, aparta solamente la sesión local antigua y solicita un nuevo
 código una vez. No cierra las sesiones de teléfonos ni de otros dispositivos.
 
-La versión 1.6.1 reúne Windows 7 y Windows 10/11 en una sola línea, corrige
+La versión 1.6.2 reúne Windows 7 y Windows 10/11 en una sola línea, corrige
 la petición repetida del código de verificación de Arlo, rediseña la pantalla
 completa sin franjas negras, separa con una línea roja las dos lentes de la
 cámara genérica e incorpora las actualizaciones automáticas desde GitHub.
@@ -76,7 +76,7 @@ Los accesos antiguos `INICIAR_VISOR.bat` e `INICIAR_DEMO.bat` siguen
 funcionando para conservar compatibilidad.
 
 Si se llevará a otra computadora, descargue
-`Camaras_Toapanta_PC_v1.6.1.zip` desde las *Releases* de GitHub, descomprímalo
+`Camaras_Toapanta_PC_v1.6.2.zip` desde las *Releases* de GitHub, descomprímalo
 allí y ejecute primero `INSTALAR_UNA_VEZ.bat`. El mismo paquete sirve para:
 
 | Equipo | Python | Componentes |
@@ -91,7 +91,7 @@ las PC funcionen con las mismas versiones probadas.
 No copie la carpeta `.venv` de una computadora a otra. La versión distribuida
 no la incluye. Si aparece `No Python at ...Python312`, `No module named
 pip.__main__` o un rechazo de sesión Arlo, copie los archivos de la versión
-1.6.1 sobre la carpeta anterior y abra
+1.6.2 sobre la carpeta anterior y abra
 `CAMARAS_TOAPANTA.bat`: el entorno roto se detectará y reparará automáticamente.
 
 ## Optimización para PC antigua
@@ -138,7 +138,7 @@ Si Arlo pide verificación en dos pasos, el código llegará por el método eleg
 Después de la primera verificación, la sesión confiable se guarda y se reutiliza
 en los siguientes inicios. Cada PC y teléfono mantiene un identificador propio.
 
-**Un solo ingreso por equipo (1.6.1).** El código se pide una única vez por PC o
+**Un solo ingreso por equipo (1.6.2).** El código se pide una única vez por PC o
 teléfono. Después no vuelve a pedirse al cerrar la aplicación, al pulsar
 **Reconectar**, al cortarse Internet ni al abrir la misma cuenta en otros
 dispositivos:
@@ -315,4 +315,4 @@ Tkinter para la pantalla, PyAarlo para Arlo y ONVIF local para el movimiento.
 
 Nombre: **Cámaras Toapanta**  
 Autor: **Jimmy Toapanta**  
-Versión: **1.6.1 — sesión Arlo de un solo ingreso, pantalla completa sin franjas y actualizaciones desde GitHub**
+Versión: **1.6.2 — sesión Arlo de un solo ingreso, pantalla completa sin franjas y actualizaciones desde GitHub**

@@ -1,4 +1,16 @@
-## Cámaras Toapanta PC 1.6.1
+## Cámaras Toapanta PC 1.6.2
+
+### Corrección: "La protección web de Arlo rechazó temporalmente esta PC" (403)
+- El visor se presentaba ante Arlo como "Chrome 133 en Linux" mientras su
+  conexión tenía la huella de otro navegador (Chrome 124 en Windows 7). La
+  protección web de Arlo (Cloudflare) lo trataba como un bot y respondía 403.
+- Ahora usa la identidad de la app oficial de Arlo (la misma que la app
+  Android, que sí conecta) y, si aun así hay bloqueo, prueba otros métodos
+  seguros (Safari, conexión alternativa) y recuerda el que funcionó.
+- Ante un bloqueo 403 o 429 ya no reintenta cada minuto (eso mantenía el
+  bloqueo): espera 15 minutos o más.
+- Los mensajes de error muestran el código de Arlo para diagnosticar.
+
 
 Válida para **Windows 7 SP1 (Python 3.8.10)** y **Windows 10/11 (Python 3.10–3.12)**.
 
