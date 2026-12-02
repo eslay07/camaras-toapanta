@@ -32,6 +32,7 @@ from .servicios import (
     ArloCameraInfo,
     ArloSession,
     ArloTransientError,
+    next_strategy,
     OnvifPtzController,
     StreamSpec,
     add_url_credentials,
@@ -693,6 +694,7 @@ class SecurityApp:
         self._connecting = False
         self._force_arlo_login = False
         self._update_busy = False
+        self._connect_after_update_check = False
         self._arlo_retry_job: str | None = None
         self._arlo_retry_delay = 15
         self._arlo_password = ""
@@ -761,19 +763,27 @@ class SecurityApp:
         self.root.after(100, self._poll)
         self.root.after(100, self._clock)
 
+        check_first = not self.demo and self.config.buscar_actualizaciones
         if self.demo:
             self.root.after(200, self.start_demo)
         elif self.config.completa:
-            self.root.after(250, self.connect)
+            if check_first:
+                # Primero se busca actualización y luego se inicia sesión en
+                # Arlo: así una actualización no provoca dos inicios de sesión
+                # seguidos (Arlo bloquea los intentos repetidos).
+                self._connect_after_update_check = True
+                self.root.after(15000, self._startup_connect)
+            else:
+                self.root.after(250, self.connect)
         else:
             self.root.after(350, self.open_settings)
 
         if self.config.pantalla_completa:
             self.root.after(500, lambda: self.set_fullscreen(True))
-        if not self.demo and self.config.buscar_actualizaciones:
+        if check_first:
             # Producción: cada vez que se abre el visor se consulta GitHub y,
             # si hay una versión nueva, se instala sola y el visor se reabre.
-            self.root.after(2500, lambda: self.check_updates(manual=False))
+            self.root.after(300, lambda: self.check_updates(manual=False))
         if self.config.version_instalada != __version__:
             previous = self.config.version_instalada
             self.config.version_instalada = __version__
@@ -875,7 +885,7 @@ class SecurityApp:
         tk.Button(
             self._top,
             text="Reconectar",
-            command=self.connect,
+            command=self.reconnect_button,
             bg=ACCENT,
             fg="#052319",
             activebackground="#59E0AD",
@@ -1386,7 +1396,24 @@ class SecurityApp:
                 self._generic_password = value
         return True
 
-    def connect(self, force_login: bool = False) -> None:
+    def reconnect_button(self) -> None:
+        pause = self.config.arlo_bloqueo_hasta - time.time()
+        if pause > 0 and self.config.arlo.usuario:
+            until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
+            if not messagebox.askyesno(
+                "Arlo en pausa",
+                f"Arlo bloqueó temporalmente los inicios de sesión de esta PC.\n"
+                f"El visor se conectará solo a las {until}.\n\n"
+                "Intentar ahora puede alargar el bloqueo. ¿Intentar de todas formas?",
+                parent=self.root,
+            ):
+                self.connect()
+                return
+            self.connect(ignore_pause=True)
+            return
+        self.connect()
+
+    def connect(self, force_login: bool = False, ignore_pause: bool = False) -> None:
         if self.demo:
             self.start_demo()
             return
@@ -1440,7 +1467,21 @@ class SecurityApp:
         self._sync_visible_workers()
         self._sync_audio()
 
-        if self.config.arlo.usuario:
+        pause = self.config.arlo_bloqueo_hasta - time.time()
+        if self.config.arlo.usuario and pause > 0 and not ignore_pause:
+            until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
+            for key in ("arlo1", "arlo2"):
+                self.panels[key].clear(f"Arlo en pausa hasta las {until}")
+                self.panels[key].set_status("waiting", "En pausa")
+            self._connecting = False
+            self._set_global(
+                f"Arlo pidió esperar: el visor se conectará solo a las {until} "
+                "sin insistir antes (evita alargar el bloqueo)",
+                WARNING,
+            )
+            self._schedule_arlo_retry(int(pause) + 5)
+            self._sync_audio()
+        elif self.config.arlo.usuario:
             thread = threading.Thread(
                 target=self._connect_arlo,
                 name="Conexion-Arlo",
@@ -1471,7 +1512,7 @@ class SecurityApp:
                     self._ask_second_factor_from_worker,
                     lambda message: self.events.put(("global", (message, WARNING))),
                     device_id=self.config.arlo_device_id,
-                    preferred_strategy=self.config.arlo_conexion,
+                    preferred_strategy=self.config.arlo_metodo,
                 )
             specs = self.arlo.build_streams(self.config.arlo.nombres_camaras)
             self.events.put(("arlo_ready", (infos, specs)))
@@ -1479,6 +1520,8 @@ class SecurityApp:
             message = self._safe_error(exc)
             transient = isinstance(exc, ArloTransientError)
             retry_after = int(getattr(exc, "retry_after", 0) or 0)
+            if getattr(exc, "blocked", False):
+                self.events.put(("arlo_blocked", retry_after))
             self.events.put(("arlo_error", (message, transient, retry_after)))
 
     @staticmethod
@@ -1543,9 +1586,13 @@ class SecurityApp:
         infos: list[ArloCameraInfo],
         specs: list[StreamSpec],
     ) -> None:
-        if self.arlo.connection_strategy != self.config.arlo_conexion:
-            # Se recuerda el método que Arlo aceptó para usarlo primero.
-            self.config.arlo_conexion = self.arlo.connection_strategy
+        if (
+            self.arlo.connection_strategy != self.config.arlo_metodo
+            or self.config.arlo_bloqueo_hasta
+        ):
+            # Se recuerda el método que Arlo aceptó y se levanta la pausa.
+            self.config.arlo_metodo = self.arlo.connection_strategy
+            self.config.arlo_bloqueo_hasta = 0.0
             save_config(self.config)
         if self.arlo.device_id and self.arlo.device_id != self.config.arlo_device_id:
             # Copia de seguridad del identificador de esta PC ante Arlo.
@@ -1747,6 +1794,7 @@ class SecurityApp:
             self._set_global("Actualizando… el visor volverá a abrirse", BLUE)
             self.root.after(300, self.close)
         elif event_type == "update_failed":
+            self.root.after(100, self._startup_connect)
             self._update_busy = False
             self._update_button.configure(state="normal")
             # El visor sigue funcionando con la versión actual.
@@ -1754,6 +1802,13 @@ class SecurityApp:
         elif event_type == "arlo_ready":
             infos, specs = payload
             self._handle_arlo_ready(infos, specs)
+        elif event_type == "arlo_blocked":
+            # La pausa se guarda: cerrar y abrir el visor no vuelve a insistir
+            # ante Arlo (eso alargaría el bloqueo). El próximo intento usará
+            # otro método de conexión.
+            self.config.arlo_bloqueo_hasta = time.time() + int(payload)
+            self.config.arlo_metodo = next_strategy(self.config.arlo_metodo)
+            save_config(self.config)
         elif event_type == "arlo_error":
             message, transient, retry_after = payload
             self._connecting = False
@@ -1795,12 +1850,27 @@ class SecurityApp:
 
         threading.Thread(target=worker, name="Buscar-Actualizacion", daemon=True).start()
 
+    def _startup_connect(self) -> None:
+        """Conecta tras la revisión de actualizaciones (o a los 15 s como máximo)."""
+        if not self._connect_after_update_check or self._closing.is_set():
+            return
+        self._connect_after_update_check = False
+        self.connect()
+
     def _handle_update_result(
         self,
         manual: bool,
         info: "actualizaciones.UpdateInfo | None",
         error: str,
     ) -> None:
+        installing = (
+            not manual
+            and info is not None
+            and not error
+            and bool(actualizaciones.update_mode())
+        )
+        if not installing:
+            self.root.after(100, self._startup_connect)
         self._update_busy = False
         self.config.ultima_revision_actualizacion = time.time()
         save_config(self.config)
@@ -1836,6 +1906,7 @@ class SecurityApp:
                 self.config.ultimo_intento_actualizacion == info.version
                 and time.time() - self.config.hora_intento_actualizacion < 6 * 3600
             ):
+                self.root.after(100, self._startup_connect)
                 return
             self._install_update(info, mode)
             return
@@ -1907,7 +1978,7 @@ class SecurityApp:
     def _retry_arlo(self) -> None:
         self._arlo_retry_job = None
         if not self._closing.is_set() and not self._privacy_active:
-            self.connect()
+            self.connect(ignore_pause=time.time() >= self.config.arlo_bloqueo_hasta - 10)
 
     def _poll(self) -> None:
         if self._closing.is_set():

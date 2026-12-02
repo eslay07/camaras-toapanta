@@ -81,7 +81,8 @@ class AppConfig:
     ultimo_intento_actualizacion: str = ""
     hora_intento_actualizacion: float = 0.0
     arlo_device_id: str = ""
-    arlo_conexion: int = 0
+    arlo_metodo: int = 0
+    arlo_bloqueo_hasta: float = 0.0
 
     @property
     def completa(self) -> bool:
@@ -163,7 +164,8 @@ def load_config() -> AppConfig:
         ultimo_intento_actualizacion=str(raw.get("ultimo_intento_actualizacion", ""))[:40],
         hora_intento_actualizacion=_safe_float(raw.get("hora_intento_actualizacion", 0.0)),
         arlo_device_id=str(raw.get("arlo_device_id", ""))[:64],
-        arlo_conexion=_safe_small_int(raw.get("arlo_conexion", 0)),
+        arlo_metodo=_safe_small_int(raw.get("arlo_metodo", 0)),
+        arlo_bloqueo_hasta=_safe_float(raw.get("arlo_bloqueo_hasta", 0.0)),
     )
     if needs_save:
         try:

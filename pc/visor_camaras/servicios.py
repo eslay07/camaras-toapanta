@@ -96,20 +96,18 @@ _TRANSIENT_MARKERS = (
 )
 
 
-# Métodos de conexión, en orden. "arlo" es el agente de la app oficial de Arlo
-# (el mismo que usa la app Android de este proyecto). Antes se usaba un agente
-# "Chrome 133 en Linux" con huella TLS de otro Chrome: esa incoherencia hace
-# que la protección web de Arlo (Cloudflare) responda 403, sobre todo en
-# Windows 7, donde curl_cffi 0.7.4 solo imita Chrome 124.
-# El agente "arlo" es la app oficial de iPhone; la huella "safari17_2_ios" es
-# la del iPhone, así que ambos son coherentes entre sí.
+# Métodos de conexión. El 0 es exactamente el de la versión 1.5.5, que sí
+# conectaba en todos los equipos (incluido Windows 7). Los demás solo se usan
+# si Arlo bloquea el anterior, y nunca varios en el mismo intento: probar
+# muchos métodos seguidos parece un ataque y alarga el bloqueo de Arlo.
 CONNECTION_STRATEGIES: Tuple[Tuple[str, str, str], ...] = (
-    ("curl_cffi", "safari17_2_ios", "arlo"),
-    ("curl_cffi", "chrome", "arlo"),
-    ("cloudscraper", "", "arlo"),
     ("curl_cffi", "chrome", "linux"),
+    ("curl_cffi", "safari17_2_ios", "arlo"),
+    ("cloudscraper", "", "arlo"),
 )
-STRATEGY_NAMES = ("iphone", "chrome", "alterna", "linux")
+STRATEGY_NAMES = ("estandar", "iphone", "alterna")
+# Espera tras un bloqueo de la protección web de Arlo (403/429).
+BLOCK_WAIT_SECONDS = 30 * 60
 
 
 def _curl_cffi_available() -> bool:
@@ -121,11 +119,18 @@ def _curl_cffi_available() -> bool:
 
 
 def _ordered_strategies(preferred: int) -> List[Tuple[int, Tuple[str, str, str]]]:
-    indexed = list(enumerate(CONNECTION_STRATEGIES))
-    if not _curl_cffi_available():
-        indexed = [item for item in indexed if item[1][0] != "curl_cffi"]
-    indexed.sort(key=lambda item: 0 if item[0] == preferred else 1)
-    return indexed
+    """Un solo método por intento: el preferido (o el siguiente disponible)."""
+    count = len(CONNECTION_STRATEGIES)
+    for offset in range(count):
+        index = (preferred + offset) % count
+        strategy = CONNECTION_STRATEGIES[index]
+        if strategy[0] != "curl_cffi" or _curl_cffi_available():
+            return [(index, strategy)]
+    return []
+
+
+def next_strategy(index: int) -> int:
+    return (index + 1) % len(CONNECTION_STRATEGIES)
 
 
 def _blocked_by_web_protection(messages: List[str]) -> bool:
@@ -192,8 +197,9 @@ def _arlo_failure_message(
         )
     if "403" in details or "cloudflare" in details:
         return (
-            "La protección web de Arlo rechazó la conexión de esta PC. Se "
-            "probaron métodos alternativos; se reintentará en 15 minutos."
+            "Arlo bloqueó temporalmente los inicios de sesión de esta PC por "
+            "demasiados intentos seguidos. El visor esperará 30 minutos sin "
+            "insistir y luego probará otro método."
         )
     if "401" in details:
         return (
@@ -687,8 +693,10 @@ class ArloSession:
                 if _blocked_by_web_protection(capture.messages) or "429" in " ".join(
                     capture.messages
                 ):
-                    # Reintentar enseguida mantiene el bloqueo: se espera más.
-                    error.retry_after = 15 * 60
+                    # Reintentar enseguida mantiene el bloqueo: se espera
+                    # y el próximo intento usará otro método.
+                    error.retry_after = BLOCK_WAIT_SECONDS
+                    error.blocked = True
                 raise error
             raise ConnectionError(message)
         self._user = config.usuario

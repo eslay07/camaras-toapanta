@@ -1,3 +1,16 @@
+## Cámaras Toapanta PC 1.6.4
+
+- Vuelve a conectar con Arlo exactamente como la versión 1.5.5 (el método que
+  sí funcionaba en todos los equipos, incluido Windows 7).
+- Un solo intento de inicio de sesión cada vez: ya no se prueban varios
+  métodos seguidos, porque Arlo lo interpreta como un ataque y alarga el
+  bloqueo.
+- Si Arlo bloquea temporalmente la PC (403/429), el visor espera 30 minutos
+  **aunque se cierre y se vuelva a abrir**, y el siguiente intento usa otro
+  método. "Reconectar" avisa antes de insistir durante la pausa.
+- Al abrir, primero busca actualizaciones y después inicia sesión en Arlo: una
+  actualización ya no provoca dos inicios de sesión seguidos.
+
 ## Cámaras Toapanta PC 1.6.3
 
 - Nuevo método de conexión con Arlo coherente con la app oficial de iPhone
