@@ -787,9 +787,7 @@ class SecurityApp:
         if self.config.version_instalada != __version__:
             previous = self.config.version_instalada
             self.config.version_instalada = __version__
-            # La nueva versión comprueba la protección de Arlo sin iniciar
-            # sesión antes de intentar nada, así que puede probar enseguida.
-            self.config.arlo_bloqueo_hasta = 0.0
+            # La pausa de Arlo se respeta también tras actualizar.
             save_config(self.config)
             if previous:
                 self.root.after(
@@ -1600,6 +1598,7 @@ class SecurityApp:
             self.config.arlo_metodo = self.arlo.connection_strategy
             self.config.arlo_bloqueo_hasta = 0.0
             self.config.arlo_ultimo_error = ""
+            self.config.arlo_bloqueos_seguidos = 0
             save_config(self.config)
         if self.arlo.device_id and self.arlo.device_id != self.config.arlo_device_id:
             # Copia de seguridad del identificador de esta PC ante Arlo.
@@ -1815,6 +1814,13 @@ class SecurityApp:
             # ante Arlo (eso alargaría el bloqueo). El próximo intento usará
             # otro método de conexión.
             wait_seconds, blocked_message = payload
+            # Bloqueos seguidos: 30 min, 2 h, 6 h. Insistir antes solo alarga
+            # el límite de Arlo sobre esta PC.
+            self.config.arlo_bloqueos_seguidos = min(
+                self.config.arlo_bloqueos_seguidos + 1, 9
+            )
+            steps = (int(wait_seconds), 2 * 3600, 6 * 3600)
+            wait_seconds = steps[min(self.config.arlo_bloqueos_seguidos, len(steps)) - 1]
             self.config.arlo_bloqueo_hasta = time.time() + int(wait_seconds)
             self.config.arlo_ultimo_error = str(blocked_message)[:400]
             self.config.arlo_metodo = next_strategy(self.config.arlo_metodo)
@@ -1828,7 +1834,8 @@ class SecurityApp:
             if transient:
                 # Corte de red o límite temporal: se reintenta solo, sin
                 # ventanas emergentes y sin pedir un código nuevo.
-                delay = self._schedule_arlo_retry(retry_after)
+                pause = int(self.config.arlo_bloqueo_hasta - time.time())
+                delay = self._schedule_arlo_retry(max(retry_after, pause + 5))
                 self._set_global(
                     f"Arlo: {message} · reintento automático en "
                     + (f"{delay // 60} min" if delay >= 120 else f"{delay} s"),

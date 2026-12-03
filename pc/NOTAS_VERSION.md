@@ -1,3 +1,14 @@
+## Cámaras Toapanta PC 1.6.7
+
+- **Un solo ingreso de verdad:** si la sesión de Arlo guardada sigue vigente,
+  el visor entra con ella (consulta de validación) y no vuelve a iniciar
+  sesión al abrirse. No pide código ni cuenta como intento ante Arlo. Es lo
+  mismo que hace la app Android.
+- Cuando sí hay que iniciar sesión, se envía un único intento: ante un rechazo
+  403/429 ya no se repite tres veces.
+- Si Arlo sigue limitando la PC, la espera crece (30 min, 2 h, 6 h) y se
+  respeta también tras cerrar, abrir o actualizar el visor.
+
 ## Cámaras Toapanta PC 1.6.6
 
 - Corrige "Arlo rechazó el código de verificación" con la conexión

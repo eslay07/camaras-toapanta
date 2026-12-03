@@ -23,6 +23,77 @@ from .configuracion import ArloConfig, app_data_dir
 LOGGER = logging.getLogger(__name__)
 
 
+def _install_pyaarlo_session_reuse() -> None:
+    """Reutiliza el token guardado y limita los inicios de sesión en PyAarlo 0.8.
+
+    PyAarlo 0.8 envía un inicio de sesión completo (POST /api/auth) cada vez
+    que se abre el programa y, si falla, lo repite hasta 3 veces. La protección
+    de Arlo limita esa ruta por equipo: tras varios intentos responde 403
+    aunque la contraseña sea correcta. Aquí:
+
+    1. si el token guardado sigue vigente se valida con una consulta GET y se
+       entra sin POST /api/auth (como hace la app Android): sin código y sin
+       contar como intento de inicio de sesión;
+    2. si hay que iniciar sesión, se envía un solo POST: ante 403/429 no se
+       insiste dentro del mismo intento.
+    """
+    try:
+        from pyaarlo import backend as pyaarlo_backend
+        from pyaarlo.util import to_b64
+    except Exception:
+        LOGGER.warning("No se pudo ajustar PyAarlo; se usa su comportamiento original.")
+        return
+    backend_class = pyaarlo_backend.ArloBackEnd
+    if getattr(backend_class, "_camaras_toapanta_patch", False):
+        return
+    original_auth = backend_class._auth
+    original_auth_post = backend_class.auth_post
+    auth_path = getattr(pyaarlo_backend, "AUTH_PATH", "/api/auth")
+
+    def auth_reusing_token(self):  # type: ignore[no-untyped-def]
+        token = getattr(self, "_token", None)
+        user_id = getattr(self, "_user_id", None)
+        if token and user_id:
+            try:
+                expires = float(getattr(self, "_expires_in", 0) or 0)
+            except (TypeError, ValueError):
+                expires = 0.0
+            if expires > 1e12:
+                expires /= 1000.0
+            if not expires or expires > time.time() + 300:
+                self._token64 = to_b64(token)
+                try:
+                    valid = bool(self._validate())
+                except Exception:
+                    valid = False
+                if valid:
+                    self._needs_pairing = False
+                    LOGGER.info("Arlo: sesión guardada reutilizada (sin nuevo inicio de sesión).")
+                    return pyaarlo_backend.AuthResult.SUCCESS
+                LOGGER.info("Arlo: la sesión guardada venció; se inicia sesión de nuevo.")
+        self._camaras_auth_rejected = None
+        return original_auth(self)
+
+    def auth_post_once(self, path, params=None, headers=None, raw=False, timeout=None, cookies=None):  # type: ignore[no-untyped-def]
+        if path == auth_path:
+            rejected = getattr(self, "_camaras_auth_rejected", None)
+            if rejected is not None:
+                # No repetir el POST bloqueado: devolver el mismo resultado.
+                return rejected, None
+            code, body = original_auth_post(self, path, params, headers, raw, timeout, cookies)
+            if code in (403, 429, 503) or (body is None and code != 200):
+                self._camaras_auth_rejected = code
+            return code, body
+        return original_auth_post(self, path, params, headers, raw, timeout, cookies)
+
+    backend_class._auth = auth_reusing_token
+    backend_class.auth_post = auth_post_once
+    backend_class._camaras_toapanta_patch = True
+
+
+_install_pyaarlo_session_reuse()
+
+
 class _ArloLoginCapture(logging.Handler):
     """Conserva únicamente mensajes de autenticación para explicar el fallo."""
 
@@ -259,9 +330,9 @@ def _arlo_failure_message(
         )
     if "403" in details or "cloudflare" in details:
         return (
-            "Arlo bloqueó temporalmente los inicios de sesión de esta PC por "
-            "demasiados intentos seguidos. El visor esperará 30 minutos sin "
-            "insistir y luego probará otro método."
+            "Arlo limitó temporalmente los inicios de sesión de esta PC por "
+            "demasiados intentos. El visor esperará sin insistir y volverá a "
+            "intentarlo solo una vez."
         )
     if "401" in details:
         return (
