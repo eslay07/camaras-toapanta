@@ -129,6 +129,55 @@ def _ordered_strategies(preferred: int) -> List[Tuple[int, Tuple[str, str, str]]
     return []
 
 
+PROBE_URL = "https://ocapi-app.arlo.com/api/getFactors?data={}"
+
+
+def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 12) -> str:
+    """Comprueba si la protección web de Arlo deja pasar este método.
+
+    Hace una sola consulta sin credenciales (no es un inicio de sesión, no
+    cuenta como intento ni envía códigos). Si responde el servidor de Arlo
+    (JSON, aunque sea "no autorizado") el método sirve; si responde la
+    protección web (403/503 HTML) el método está bloqueado.
+    """
+    backend, impersonate, agent = strategy
+    try:
+        from pyaarlo.constant import USER_AGENTS
+
+        user_agent = USER_AGENTS.get(agent, USER_AGENTS.get("linux", ""))
+    except Exception:
+        user_agent = ""
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-GB,en;q=0.9,en-US;q=0.8",
+        "Cache-Control": "no-cache",
+        "Origin": "https://my.arlo.com",
+        "Referer": "https://my.arlo.com/",
+        "User-Agent": user_agent,
+        "X-Service-Version": "3",
+        "X-User-Device-Type": "BROWSER",
+    }
+    url = PROBE_URL.format(int(time.time()))
+    try:
+        if backend == "curl_cffi":
+            from curl_cffi import requests as cffi_requests
+
+            response = cffi_requests.get(
+                url, headers=headers, impersonate=impersonate, timeout=timeout
+            )
+        else:
+            import cloudscraper
+
+            scraper = cloudscraper.create_scraper(disableCloudflareV1=True)
+            response = scraper.get(url, headers=headers, timeout=timeout)
+    except Exception as exc:
+        return f"error {exc.__class__.__name__}"
+    content_type = str(response.headers.get("Content-Type", "")).lower()
+    if "json" in content_type:
+        return "ok" if response.status_code != 429 else "429"
+    return str(response.status_code)
+
+
 def next_strategy(index: int) -> int:
     return (index + 1) % len(CONNECTION_STRATEGIES)
 
@@ -520,6 +569,7 @@ class ArloSession:
         self.device_id = ""
         self.connection_strategy = 0
         self.last_diagnostic = ""
+        self.last_probe = ""
 
     @property
     def connected(self) -> bool:
@@ -567,7 +617,8 @@ class ArloSession:
 
         self.stop()
         self.last_diagnostic = ""
-        status("Iniciando sesión segura en Arlo…")
+        self.last_probe = ""
+        status("Comprobando la conexión con Arlo…")
 
         self._second_factor_requested = False
         self._install_input_hook(ask_second_factor)
@@ -620,8 +671,36 @@ class ArloSession:
                     )
                     return None
 
-            strategies = _ordered_strategies(preferred_strategy)
-            attempts: List[str] = []
+            strategies: List[Tuple[int, Tuple[str, str, str]]] = []
+            probes: List[str] = []
+            count = len(CONNECTION_STRATEGIES)
+            for offset in range(count):
+                index = (preferred_strategy + offset) % count
+                strategy = CONNECTION_STRATEGIES[index]
+                if strategy[0] == "curl_cffi" and not _curl_cffi_available():
+                    probes.append(f"{STRATEGY_NAMES[index]}:sin curl_cffi")
+                    continue
+                result = probe_strategy(strategy)
+                probes.append(f"{STRATEGY_NAMES[index]}:{result}")
+                LOGGER.info("Arlo: sondeo %s -> %s", STRATEGY_NAMES[index], result)
+                if result == "ok":
+                    strategies = [(index, strategy)]
+                    break
+            self.last_probe = " · ".join(probes)
+            if not strategies:
+                self.last_diagnostic = "sondeo " + self.last_probe
+                LOGGER.warning("Arlo: ningún método pasa la protección web: %s", self.last_probe)
+                error = ArloTransientError(
+                    "La protección web de Arlo está bloqueando las conexiones de "
+                    "esta PC con todos los métodos; no se intentó iniciar sesión "
+                    f"para no alargar el bloqueo. [Diagnóstico: sondeo {self.last_probe}]"
+                )
+                error.retry_after = BLOCK_WAIT_SECONDS
+                error.blocked = True
+                pyaarlo_cfg.platform.system = original_system
+                raise error
+            status(f"Arlo acepta el método {STRATEGY_NAMES[strategies[0][0]]}; iniciando sesión…")
+            attempts: List[str] = [f"sondeo {self.last_probe}"]
             all_messages: List[str] = []
             try:
                 for position, (index, strategy) in enumerate(strategies):

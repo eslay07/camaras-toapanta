@@ -787,6 +787,9 @@ class SecurityApp:
         if self.config.version_instalada != __version__:
             previous = self.config.version_instalada
             self.config.version_instalada = __version__
+            # La nueva versión comprueba la protección de Arlo sin iniciar
+            # sesión antes de intentar nada, así que puede probar enseguida.
+            self.config.arlo_bloqueo_hasta = 0.0
             save_config(self.config)
             if previous:
                 self.root.after(
@@ -1474,9 +1477,12 @@ class SecurityApp:
                 self.panels[key].clear(f"Arlo en pausa hasta las {until}")
                 self.panels[key].set_status("waiting", "En pausa")
             self._connecting = False
+            detail = ""
+            match = re.search(r"\[Diagnóstico: ([^\]]+)\]", self.config.arlo_ultimo_error)
+            if match:
+                detail = f" · Diagnóstico: {match.group(1)}"
             self._set_global(
-                f"Arlo pidió esperar: el visor se conectará solo a las {until} "
-                "sin insistir antes (evita alargar el bloqueo)",
+                f"Arlo en pausa hasta las {until} (evita alargar el bloqueo){detail}",
                 WARNING,
             )
             self._schedule_arlo_retry(int(pause) + 5)
@@ -1521,7 +1527,7 @@ class SecurityApp:
             transient = isinstance(exc, ArloTransientError)
             retry_after = int(getattr(exc, "retry_after", 0) or 0)
             if getattr(exc, "blocked", False):
-                self.events.put(("arlo_blocked", retry_after))
+                self.events.put(("arlo_blocked", (retry_after, message)))
             self.events.put(("arlo_error", (message, transient, retry_after)))
 
     @staticmethod
@@ -1593,6 +1599,7 @@ class SecurityApp:
             # Se recuerda el método que Arlo aceptó y se levanta la pausa.
             self.config.arlo_metodo = self.arlo.connection_strategy
             self.config.arlo_bloqueo_hasta = 0.0
+            self.config.arlo_ultimo_error = ""
             save_config(self.config)
         if self.arlo.device_id and self.arlo.device_id != self.config.arlo_device_id:
             # Copia de seguridad del identificador de esta PC ante Arlo.
@@ -1806,7 +1813,9 @@ class SecurityApp:
             # La pausa se guarda: cerrar y abrir el visor no vuelve a insistir
             # ante Arlo (eso alargaría el bloqueo). El próximo intento usará
             # otro método de conexión.
-            self.config.arlo_bloqueo_hasta = time.time() + int(payload)
+            wait_seconds, blocked_message = payload
+            self.config.arlo_bloqueo_hasta = time.time() + int(wait_seconds)
+            self.config.arlo_ultimo_error = str(blocked_message)[:400]
             self.config.arlo_metodo = next_strategy(self.config.arlo_metodo)
             save_config(self.config)
         elif event_type == "arlo_error":

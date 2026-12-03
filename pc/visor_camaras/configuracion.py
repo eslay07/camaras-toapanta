@@ -83,6 +83,7 @@ class AppConfig:
     arlo_device_id: str = ""
     arlo_metodo: int = 0
     arlo_bloqueo_hasta: float = 0.0
+    arlo_ultimo_error: str = ""
 
     @property
     def completa(self) -> bool:
@@ -166,6 +167,7 @@ def load_config() -> AppConfig:
         arlo_device_id=str(raw.get("arlo_device_id", ""))[:64],
         arlo_metodo=_safe_small_int(raw.get("arlo_metodo", 0)),
         arlo_bloqueo_hasta=_safe_float(raw.get("arlo_bloqueo_hasta", 0.0)),
+        arlo_ultimo_error=str(raw.get("arlo_ultimo_error", ""))[:400],
     )
     if needs_save:
         try:

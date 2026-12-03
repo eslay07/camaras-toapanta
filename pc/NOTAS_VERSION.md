@@ -1,3 +1,12 @@
+## Cámaras Toapanta PC 1.6.5
+
+- Antes de iniciar sesión, el visor comprueba con una consulta sin
+  credenciales qué método de conexión deja pasar la protección web de Arlo
+  (no cuenta como intento de inicio de sesión ni envía códigos) y solo inicia
+  sesión con uno que pase.
+- Si ningún método pasa, no intenta iniciar sesión (no alarga el bloqueo) y
+  muestra el diagnóstico de cada método, también durante la pausa.
+
 ## Cámaras Toapanta PC 1.6.4
 
 - Vuelve a conectar con Arlo exactamente como la versión 1.5.5 (el método que
