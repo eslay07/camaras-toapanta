@@ -18,12 +18,14 @@ PROBE_URL = "https://ocapi-app.arlo.com/api/getFactors?data={}"
 
 
 def probe(backend: str, impersonate: str, agent: str, timeout: float = 12) -> str:
-    try:
-        from pyaarlo.constant import USER_AGENTS
-
-        user_agent = USER_AGENTS.get(agent, USER_AGENTS.get("linux", ""))
-    except Exception:
-        user_agent = ""
+    # Copia de los agentes de PyAarlo 0.8 para no importar PyAarlo aquí.
+    user_agent = {
+        "arlo": "(iPhone15,2 18_1_1) iOS Arlo 5.4.3",
+        "linux": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        ),
+    }.get(agent, "(iPhone15,2 18_1_1) iOS Arlo 5.4.3")
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "en-GB,en;q=0.9,en-US;q=0.8",

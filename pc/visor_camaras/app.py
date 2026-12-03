@@ -621,7 +621,9 @@ class CameraPanel(tk.Frame):
     def clear(self, text: str = "Esperando conexión") -> None:
         self._last_frame = None
         self._photo = None
-        self._display.configure(image="", text=text)
+        # Los mensajes largos (diagnóstico de Arlo) se ajustan al panel.
+        wrap = max(240, self._display.winfo_width() - 60)
+        self._display.configure(image="", text=text, wraplength=wrap, justify="center")
 
     def _on_resize(self, _event: tk.Event[Any]) -> None:
         self.refresh()
@@ -787,7 +789,11 @@ class SecurityApp:
         if self.config.version_instalada != __version__:
             previous = self.config.version_instalada
             self.config.version_instalada = __version__
-            # La pausa de Arlo se respeta también tras actualizar.
+            # La pausa de Arlo se respeta también tras actualizar, salvo si la
+            # puso solo la comprobación previa (no hubo intento de sesión).
+            if "no se intentó iniciar sesión" in self.config.arlo_ultimo_error:
+                self.config.arlo_bloqueo_hasta = 0.0
+                self.config.arlo_bloqueos_seguidos = 0
             save_config(self.config)
             if previous:
                 self.root.after(
@@ -1472,8 +1478,10 @@ class SecurityApp:
         if self.config.arlo.usuario and pause > 0 and not ignore_pause:
             until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
             for key in ("arlo1", "arlo2"):
-                self.panels[key].clear(f"Arlo en pausa hasta las {until}")
                 self.panels[key].set_status("waiting", "En pausa")
+                self.panels[key].clear(
+                    f"Arlo en pausa hasta las {until}\n\n{self.config.arlo_ultimo_error}"
+                )
             self._connecting = False
             detail = ""
             match = re.search(r"\[Diagnóstico: ([^\]]+)\]", self.config.arlo_ultimo_error)
@@ -1829,8 +1837,8 @@ class SecurityApp:
             message, transient, retry_after = payload
             self._connecting = False
             for key in ("arlo1", "arlo2"):
-                self.panels[key].clear("No fue posible conectar con Arlo")
                 self.panels[key].set_status("error", "Error de Arlo")
+                self.panels[key].clear(f"No fue posible conectar con Arlo\n\n{message}")
             if transient:
                 # Corte de red o límite temporal: se reintenta solo, sin
                 # ventanas emergentes y sin pedir un código nuevo.

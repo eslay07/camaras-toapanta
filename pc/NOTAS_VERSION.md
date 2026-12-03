@@ -1,3 +1,11 @@
+## Cámaras Toapanta PC 1.6.9
+
+- La comprobación previa de Arlo ya no impide iniciar sesión salvo que Arlo
+  responda de verdad con un bloqueo (403/429). En 1.6.8 un fallo de la propia
+  comprobación en Windows 7 se tomaba como bloqueo.
+- El error completo de Arlo se muestra dentro del panel de la cámara (antes se
+  cortaba al final de la línea superior).
+
 ## Cámaras Toapanta PC 1.6.8
 
 - Corrige el cierre del visor con "Microsoft Visual C++ Runtime Library" en

@@ -241,7 +241,7 @@ def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 30) -> str:
             cwd=str(Path(__file__).resolve().parent.parent),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=timeout,
             creationflags=flags,
         )
@@ -251,8 +251,15 @@ def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 30) -> str:
         return f"error {exc.__class__.__name__}"
     output = result.stdout.decode("utf-8", "replace").strip().splitlines()
     if result.returncode != 0 or not output:
-        return "falla nativa"
-    return output[-1][:40]
+        errors = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        detail = errors[-1][:60] if errors else f"código {result.returncode}"
+        return f"falla ({detail})"
+    return output[-1][:60]
+
+
+def _probe_blocked(result: str) -> bool:
+    """Solo cuenta como bloqueo una respuesta real de la protección web."""
+    return result.strip() in ("403", "429", "503", "1015", "1020")
 
 
 def next_strategy(index: int) -> int:
@@ -775,6 +782,7 @@ class ArloSession:
                     return None
 
             strategies: List[Tuple[int, Tuple[str, str, str]]] = []
+            fallback: Optional[Tuple[int, Tuple[str, str, str]]] = None
             probes: List[str] = []
             count = len(CONNECTION_STRATEGIES)
             for offset in range(count):
@@ -789,7 +797,13 @@ class ArloSession:
                 if result == "ok":
                     strategies = [(index, strategy)]
                     break
+                if not _probe_blocked(result) and fallback is None:
+                    fallback = (index, strategy)
             self.last_probe = " · ".join(probes)
+            if not strategies and fallback is not None:
+                # La comprobación no pudo concluir (no fue un 403 de Arlo):
+                # se intenta iniciar sesión igualmente con ese método.
+                strategies = [fallback]
             if not strategies:
                 self.last_diagnostic = "sondeo " + self.last_probe
                 LOGGER.warning("Arlo: ningún método pasa la protección web: %s", self.last_probe)
