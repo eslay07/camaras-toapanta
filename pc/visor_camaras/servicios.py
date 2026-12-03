@@ -200,6 +200,19 @@ def _attempt_summary(messages: List[str]) -> str:
     return "/".join(parts) if parts else "sin respuesta"
 
 
+_SENSITIVE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|[A-Za-z0-9_\-+/=]{28,}")
+
+
+def arlo_detail(messages: List[str], limit: int = 4) -> str:
+    """Últimos mensajes de PyAarlo, sin correos ni tokens, para el diagnóstico."""
+    cleaned: List[str] = []
+    for message in messages:
+        text = _SENSITIVE.sub("…", str(message)).strip()
+        if text and text not in cleaned:
+            cleaned.append(text[:140])
+    return " | ".join(cleaned[-limit:])
+
+
 def _http_codes(messages: List[str]) -> str:
     codes = sorted(set(re.findall(r"failed: (\d{3})", " ".join(messages))))
     return ", ".join(codes)
@@ -584,11 +597,17 @@ class ArloSession:
         # la sesión existe: si PyAarlo vuelve a iniciar sesión en segundo plano
         # (por un corte de red) el código se pide en la ventana, en vez de
         # fallar en silencio con pythonw y reintentar sin fin.
+        repeated = self._second_factor_requested
         self._second_factor_requested = True
         ask = self._ask_second_factor
         if ask is None:
             return ""
-        return ask(prompt or "Código de verificación de Arlo")
+        if repeated:
+            return ask(
+                "Arlo envió un código NUEVO. El anterior ya no sirve: espere el "
+                "correo nuevo."
+            )
+        return ask("Arlo pide confirmar esta PC una sola vez.")
 
     def _install_input_hook(self, ask_second_factor: Callable[[str], str]) -> None:
         self._ask_second_factor = ask_second_factor
@@ -636,6 +655,13 @@ class ArloSession:
             # del dispositivo permanezcan en AppData entre reinicios.
             original_system = pyaarlo_cfg.platform.system
             pyaarlo_cfg.platform.system = lambda: "CamarasToapanta"
+            # Con la conexión alternativa (cloudscraper) PyAarlo repite todo el
+            # inicio de sesión con otra curva ECDH si algo falla. Si ya se pidió
+            # el código, esa repetición hace que Arlo envíe otro y el que el
+            # usuario escribió deja de valer. Se usa una sola curva: la misma
+            # con la que el sondeo pasó la protección web.
+            original_curves = list(pyaarlo_cfg.ECDH_CURVES)
+            pyaarlo_cfg.ECDH_CURVES[:] = ["prime256v1"]
 
             def create_arlo(strategy: Tuple[str, str, str]) -> Optional[PyArlo]:
                 backend, impersonate, agent = strategy
@@ -698,6 +724,7 @@ class ArloSession:
                 error.retry_after = BLOCK_WAIT_SECONDS
                 error.blocked = True
                 pyaarlo_cfg.platform.system = original_system
+                pyaarlo_cfg.ECDH_CURVES[:] = original_curves
                 raise error
             status(f"Arlo acepta el método {STRATEGY_NAMES[strategies[0][0]]}; iniciando sesión…")
             attempts: List[str] = [f"sondeo {self.last_probe}"]
@@ -747,6 +774,7 @@ class ArloSession:
                     self._install_input_hook(ask_second_factor)
             finally:
                 pyaarlo_cfg.platform.system = original_system
+                pyaarlo_cfg.ECDH_CURVES[:] = original_curves
             if strategies and not (self._arlo and self._arlo.is_connected):
                 last_name = STRATEGY_NAMES[strategies[min(position, len(strategies) - 1)][0]]
                 attempts.append(f"{last_name}:{_attempt_summary(capture.messages)}")
@@ -765,6 +793,9 @@ class ArloSession:
             )
             if self.last_diagnostic:
                 message += f" [Diagnóstico: {self.last_diagnostic}]"
+            detail = arlo_detail(capture.messages)
+            if detail:
+                message += f" [Arlo: {detail}]"
             if not second_factor_requested and _is_transient_arlo_failure(
                 capture.messages
             ):

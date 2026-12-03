@@ -1,3 +1,15 @@
+## Cámaras Toapanta PC 1.6.6
+
+- Corrige "Arlo rechazó el código de verificación" con la conexión
+  alternativa: PyAarlo repetía el inicio de sesión con otra curva de cifrado
+  tras escribir el código, Arlo enviaba un código nuevo y el escrito dejaba de
+  valer. Ahora se usa una sola curva (la que pasó la comprobación).
+- La ventana del código muestra lo que se escribe, la hora del envío y avisa
+  si Arlo envió un código nuevo.
+- El error incluye la respuesta exacta de Arlo (sin correo ni tokens).
+- Si el equipo no tiene biblioteca de sonido, el audio se desactiva sin
+  reintentar.
+
 ## Cámaras Toapanta PC 1.6.5
 
 - Antes de iniciar sesión, el visor comprueba con una consulta sin

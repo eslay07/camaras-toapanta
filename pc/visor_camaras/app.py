@@ -1534,7 +1534,7 @@ class SecurityApp:
     def _safe_error(exc: Exception) -> str:
         text = str(exc).strip() or exc.__class__.__name__
         text = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1", text)
-        return text[:300]
+        return text[:900]
 
     def _ask_second_factor_from_worker(self, prompt: str) -> str:
         request = SecondFactorRequest(prompt, threading.Event())
@@ -1776,11 +1776,12 @@ class SecurityApp:
                 self._sync_audio()
         elif event_type == "second_factor":
             request: SecondFactorRequest = payload
+            sent_at = datetime.now().strftime("%H:%M")
             code = simpledialog.askstring(
                 "Verificación de Arlo",
-                "Escriba el código que Arlo acaba de enviar:",
+                f"{request.prompt}\n\nEscriba el código del correo/SMS de Arlo "
+                f"enviado a las {sent_at} (use solo el más reciente):",
                 parent=self.root,
-                show="●",
             )
             request.result = (code or "").strip()
             request.event.set()

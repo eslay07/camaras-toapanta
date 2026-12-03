@@ -310,6 +310,10 @@ class AudioWorker:
             except Exception as exc:
                 if self._stop.is_set():
                     break
+                if "portaudio" in str(exc).lower():
+                    # Sin la biblioteca de sonido no sirve reintentar.
+                    self._status("off", "Audio no disponible en este equipo")
+                    return
                 retry += 1
                 delay = int(getattr(exc, "retry_after", min(5 + retry * 3, 30)))
                 message = str(exc).strip() or "Audio interrumpido."
