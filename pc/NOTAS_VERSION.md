@@ -1,3 +1,12 @@
+## Cámaras Toapanta PC 1.6.8
+
+- Corrige el cierre del visor con "Microsoft Visual C++ Runtime Library" en
+  Windows 7: la biblioteca curl_cffi falla de forma nativa en ese sistema.
+  En Windows 7/8 ya no se usa; se conecta con el método alternativo, que es
+  el que Arlo acepta en ese equipo.
+- La comprobación previa de Arlo se ejecuta en un proceso aparte: aunque una
+  biblioteca falle, el visor sigue abierto.
+
 ## Cámaras Toapanta PC 1.6.7
 
 - **Un solo ingreso de verdad:** si la sesión de Arlo guardada sigue vigente,

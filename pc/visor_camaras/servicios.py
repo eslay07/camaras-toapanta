@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import os
 import logging
 import pickle
 import re
@@ -181,7 +182,21 @@ STRATEGY_NAMES = ("estandar", "iphone", "alterna")
 BLOCK_WAIT_SECONDS = 30 * 60
 
 
+def _legacy_windows() -> bool:
+    """Windows 7/8: curl_cffi puede cerrar el programa de forma nativa."""
+    if os.name != "nt":
+        return False
+    try:
+        import sys
+
+        return sys.getwindowsversion().major < 10  # type: ignore[attr-defined]
+    except Exception:
+        return False
+
+
 def _curl_cffi_available() -> bool:
+    if _legacy_windows():
+        return False
     try:
         import curl_cffi  # noqa: F401
     except (ImportError, OSError):
@@ -203,50 +218,41 @@ def _ordered_strategies(preferred: int) -> List[Tuple[int, Tuple[str, str, str]]
 PROBE_URL = "https://ocapi-app.arlo.com/api/getFactors?data={}"
 
 
-def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 12) -> str:
+def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 30) -> str:
     """Comprueba si la protección web de Arlo deja pasar este método.
 
-    Hace una sola consulta sin credenciales (no es un inicio de sesión, no
-    cuenta como intento ni envía códigos). Si responde el servidor de Arlo
-    (JSON, aunque sea "no autorizado") el método sirve; si responde la
-    protección web (403/503 HTML) el método está bloqueado.
+    Una sola consulta sin credenciales (no es un inicio de sesión, no cuenta
+    como intento ni envía códigos), ejecutada en un proceso aparte: si la
+    biblioteca de red falla de forma nativa, el visor no se cierra.
     """
+    import subprocess
+    import sys
+
     backend, impersonate, agent = strategy
+    executable = sys.executable
+    if os.name == "nt" and executable.lower().endswith("pythonw.exe"):
+        console = executable[: -len("pythonw.exe")] + "python.exe"
+        if os.path.exists(console):
+            executable = console
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        from pyaarlo.constant import USER_AGENTS
-
-        user_agent = USER_AGENTS.get(agent, USER_AGENTS.get("linux", ""))
-    except Exception:
-        user_agent = ""
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-GB,en;q=0.9,en-US;q=0.8",
-        "Cache-Control": "no-cache",
-        "Origin": "https://my.arlo.com",
-        "Referer": "https://my.arlo.com/",
-        "User-Agent": user_agent,
-        "X-Service-Version": "3",
-        "X-User-Device-Type": "BROWSER",
-    }
-    url = PROBE_URL.format(int(time.time()))
-    try:
-        if backend == "curl_cffi":
-            from curl_cffi import requests as cffi_requests
-
-            response = cffi_requests.get(
-                url, headers=headers, impersonate=impersonate, timeout=timeout
-            )
-        else:
-            import cloudscraper
-
-            scraper = cloudscraper.create_scraper(disableCloudflareV1=True)
-            response = scraper.get(url, headers=headers, timeout=timeout)
-    except Exception as exc:
+        result = subprocess.run(
+            [executable, "-m", "visor_camaras.sondeo_arlo", backend, impersonate or "-", agent],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except subprocess.TimeoutExpired:
+        return "sin respuesta"
+    except OSError as exc:
         return f"error {exc.__class__.__name__}"
-    content_type = str(response.headers.get("Content-Type", "")).lower()
-    if "json" in content_type:
-        return "ok" if response.status_code != 429 else "429"
-    return str(response.status_code)
+    output = result.stdout.decode("utf-8", "replace").strip().splitlines()
+    if result.returncode != 0 or not output:
+        return "falla nativa"
+    return output[-1][:40]
 
 
 def next_strategy(index: int) -> int:
@@ -775,7 +781,7 @@ class ArloSession:
                 index = (preferred_strategy + offset) % count
                 strategy = CONNECTION_STRATEGIES[index]
                 if strategy[0] == "curl_cffi" and not _curl_cffi_available():
-                    probes.append(f"{STRATEGY_NAMES[index]}:sin curl_cffi")
+                    probes.append(f"{STRATEGY_NAMES[index]}:no compatible con este Windows")
                     continue
                 result = probe_strategy(strategy)
                 probes.append(f"{STRATEGY_NAMES[index]}:{result}")
