@@ -137,7 +137,7 @@ class SetupDialog(tk.Toplevel):
             "tfa": tk.StringVar(value=config.arlo.segundo_factor),
             "generic_name": tk.StringVar(value=config.generica.nombre),
             "generic_url": tk.StringVar(
-                value=config.generica.url or GENERIC_LIGHT_URL
+                value=config.generica.url
             ),
             "generic_user": tk.StringVar(value=config.generica.usuario),
             "generic_password": tk.StringVar(
@@ -330,7 +330,7 @@ class SetupDialog(tk.Toplevel):
         self._entries["generic_url"] = entry(right, "generic_url", 4)
         tk.Label(
             right,
-            text=f"Modo ligero detectado: {GENERIC_LIGHT_URL}",
+            text="Escriba la URL RTSP con la dirección IP real de su cámara.",
             bg=SURFACE,
             fg=MUTED,
             font=("Segoe UI", 8),
@@ -418,6 +418,13 @@ class SetupDialog(tk.Toplevel):
                 messagebox.showerror(
                     "Dirección no válida",
                     "La cámara genérica debe usar RTSP, RTSPS, HTTP o HTTPS.",
+                    parent=self,
+                )
+                return
+            if parsed.hostname == "192.0.2.10":
+                messagebox.showerror(
+                    "Dirección de ejemplo",
+                    "Sustituya 192.0.2.10 por la dirección IP real de su cámara.",
                     parent=self,
                 )
                 return

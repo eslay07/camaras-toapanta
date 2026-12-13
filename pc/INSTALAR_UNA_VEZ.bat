@@ -5,93 +5,48 @@ title Instalador - Camaras Toapanta
 set "NO_PAUSE="
 if /i "%~1"=="/silencioso" set "NO_PAUSE=1"
 
-where py >nul 2>nul
-if errorlevel 1 (
-  where python >nul 2>nul
-  if errorlevel 1 (
-    echo No se encontro Python.
-    echo En Windows 7 instale Python 3.8.10 de 64 bits.
-    if not defined NO_PAUSE pause
-    exit /b 1
-  )
-  python -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 8) else 1)" >nul 2>nul
-  if errorlevel 1 (
-    echo El comando python no corresponde a Python 3.8.
-    echo En Windows 7 instale Python 3.8.10 de 64 bits.
-    if not defined NO_PAUSE pause
-    exit /b 1
-  )
-  set "PY_COMMAND=python"
-  set "PY_VERSION="
-  goto python_ready
+if exist ".venv\Scripts\python.exe" if exist ".venv\Scripts\pythonw.exe" (
+  ".venv\Scripts\python.exe" -c "import sys, tkinter; assert sys.version_info[:2] in ((3, 8), (3, 10), (3, 11), (3, 12))" >nul 2>nul
+  if not errorlevel 1 goto verify_pip
 )
 
-set "PY_COMMAND=py"
-set "PY_VERSION="
-py -3.8 -c "import sys" >nul 2>nul
-if not errorlevel 1 set "PY_VERSION=-3.8"
-if defined PY_VERSION goto python_ready
-py -3.12 -c "import sys" >nul 2>nul
-if not errorlevel 1 set "PY_VERSION=-3.12"
-if not defined PY_VERSION (
-  py -3.11 -c "import sys" >nul 2>nul
-  if not errorlevel 1 set "PY_VERSION=-3.11"
-)
-if not defined PY_VERSION (
-  py -3.10 -c "import sys" >nul 2>nul
-  if not errorlevel 1 set "PY_VERSION=-3.10"
-)
-if not defined PY_VERSION (
-  python -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 8) else 1)" >nul 2>nul
+set "CHECK_PYTHON=import sys, tkinter; assert sys.version_info[:2] in ((3, 8), (3, 10), (3, 11), (3, 12))"
+for %%V in (3.12 3.11 3.10 3.8) do (
+  py -%%V -c "%CHECK_PYTHON%" >nul 2>nul
   if not errorlevel 1 (
-    set "PY_COMMAND=python"
-    goto python_ready
+    set "PY_COMMAND=py -%%V"
+    goto create_venv
   )
 )
-if not defined PY_VERSION (
-  echo No se encontro una version compatible de Python.
-  echo Use Python 3.8.10 en Windows 7 o Python 3.10-3.12 en Windows moderno.
-  if not defined NO_PAUSE pause
-  exit /b 1
+python -c "%CHECK_PYTHON%" >nul 2>nul
+if not errorlevel 1 (
+  set "PY_COMMAND=python"
+  goto create_venv
 )
-
-:python_ready
-if not exist ".venv\Scripts\python.exe" goto create_venv
-if not exist ".venv\Scripts\pythonw.exe" goto repair_venv
-".venv\Scripts\python.exe" -c "import sys" >nul 2>nul
-if errorlevel 1 goto repair_venv
-".venv\Scripts\python.exe" -m pip --version >nul 2>nul
-if errorlevel 1 goto repair_venv
-goto venv_ready
+echo No se encontro Python con Tcl/Tk.
+echo Use Python 3.8.10 en Windows 7 o Python 3.10-3.12 en Windows 10/11.
+if not defined NO_PAUSE pause
+exit /b 1
 
 :create_venv
-echo Creando el entorno privado del visor...
-%PY_COMMAND% %PY_VERSION% -m venv ".venv"
+echo Preparando el entorno privado del visor...
+%PY_COMMAND% -m venv --without-pip --clear ".venv"
 if errorlevel 1 goto venv_error
-goto verify_venv
-
-:repair_venv
-echo.
-echo Se encontro un entorno de Python incompleto o enlazado a una instalacion antigua.
-echo Reparando automaticamente el entorno privado...
-%PY_COMMAND% %PY_VERSION% -m venv --clear ".venv"
-if errorlevel 1 goto venv_error
-
-:verify_venv
-if not exist ".venv\Scripts\python.exe" goto venv_error
 if not exist ".venv\Scripts\pythonw.exe" goto venv_error
-".venv\Scripts\python.exe" -c "import sys" >nul 2>nul
-if errorlevel 1 goto venv_error
+
+:verify_pip
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if not errorlevel 1 goto venv_ready
-echo Restaurando el instalador de componentes incluido con Python...
-".venv\Scripts\python.exe" -m ensurepip --default-pip >nul
+echo Restaurando pip dentro del entorno privado...
+".venv\Scripts\python.exe" -m ensurepip --upgrade --default-pip >nul 2>nul
+".venv\Scripts\python.exe" -m pip --version >nul 2>nul
+if not errorlevel 1 goto venv_ready
+".venv\Scripts\python.exe" -c "import sys, tempfile, pathlib, urllib.request, subprocess; suffix = '3.8/' if sys.version_info[:2] == (3, 8) else ''; work = tempfile.TemporaryDirectory(); script = pathlib.Path(work.name) / 'get-pip.py'; script.write_bytes(urllib.request.urlopen('https://bootstrap.pypa.io/' + suffix + 'get-pip.py', timeout=30).read()); subprocess.check_call([sys.executable, str(script), '--no-setuptools', '--no-wheel'])"
 if errorlevel 1 goto venv_error
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 goto venv_error
 
 :venv_ready
-
 echo Instalando los componentes necesarios...
 ".venv\Scripts\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 8) else 1)" >nul 2>nul
 if errorlevel 1 goto modern_python
@@ -119,6 +74,8 @@ if errorlevel 1 (
 )
 
 :installation_complete
+".venv\Scripts\python.exe" -c "from visor_camaras.app import main; import tkinter; tkinter.Tcl()"
+if errorlevel 1 goto venv_error
 echo.
 echo Instalacion terminada. Ya puede abrir CAMARAS_TOAPANTA.bat
 if not defined NO_PAUSE pause

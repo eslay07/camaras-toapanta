@@ -30,8 +30,22 @@ jobs:
       - name: Compilar módulos
         run: python -m compileall -q pc
 
+  probar-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar el visor desde cero
+        working-directory: pc
+        run: cmd /d /c INSTALAR_UNA_VEZ.bat /silencioso
+      - name: Probar el visor
+        working-directory: pc
+        run: .venv/Scripts/python.exe seguridad_casa.py --autoprueba
+
   publicar:
-    needs: verificar
+    needs: [verificar, probar-windows]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

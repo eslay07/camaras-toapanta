@@ -67,7 +67,8 @@ Consulte `NOTAS_VERSION.md`.
 1. Abra `INSTALAR_UNA_VEZ.bat`.
 2. Espere el mensaje **Instalación terminada**.
 3. Abra `CAMARAS_TOAPANTA.bat`.
-4. En la primera ventana, complete la cuenta Arlo y la dirección de la cámara genérica.
+4. En la primera ventana, ingrese su cuenta Arlo y la URL RTSP con la IP real
+   de la cámara genérica. Configure cualquiera de las dos o ambas.
 
 Para comprobar primero el diseño sin usar cuentas ni cámaras, abra
 `CAMARAS_TOAPANTA_DEMO.bat`.
@@ -75,9 +76,9 @@ Para comprobar primero el diseño sin usar cuentas ni cámaras, abra
 Los accesos antiguos `INICIAR_VISOR.bat` e `INICIAR_DEMO.bat` siguen
 funcionando para conservar compatibilidad.
 
-Si se llevará a otra computadora, descargue
-`Camaras_Toapanta_PC_v1.6.2.zip` desde las *Releases* de GitHub, descomprímalo
-allí y ejecute primero `INSTALAR_UNA_VEZ.bat`. El mismo paquete sirve para:
+Si se llevará a otra computadora, descargue el ZIP de la versión PC más
+reciente desde las [publicaciones de GitHub](https://github.com/eslay07/camaras-toapanta/releases/latest),
+extráigalo allí y ejecute primero `INSTALAR_UNA_VEZ.bat`. El mismo paquete sirve para:
 
 | Equipo | Python | Componentes |
 |---|---|---|
@@ -85,14 +86,13 @@ allí y ejecute primero `INSTALAR_UNA_VEZ.bat`. El mismo paquete sirve para:
 | Windows 10/11 | 3.10, 3.11 o 3.12 | `requirements.txt` |
 
 El instalador detecta el Python del equipo y elige la lista correcta. Si un
-equipo moderno también tiene Python 3.8 instalado, se usa 3.8 para que todas
-las PC funcionen con las mismas versiones probadas.
+equipo moderno tiene varias versiones instaladas, el lanzador de Python
+busca primero 3.12, 3.11 y 3.10, y después 3.8. Python debe incluir Tcl/Tk.
 
-No copie la carpeta `.venv` de una computadora a otra. La versión distribuida
-no la incluye. Si aparece `No Python at ...Python312`, `No module named
-pip.__main__` o un rechazo de sesión Arlo, copie los archivos de la versión
-1.6.2 sobre la carpeta anterior y abra
-`CAMARAS_TOAPANTA.bat`: el entorno roto se detectará y reparará automáticamente.
+En cada computadora se crea su propia carpeta `.venv`. Si la carpeta está
+dañada, abra `INSTALAR_UNA_VEZ.bat` para repararla. En una PC nueva ingrese
+la contraseña de Arlo y la contraseña de la cámara genérica, si la requiere.
+Las contraseñas guardadas pertenecen al usuario de Windows de la PC anterior.
 
 ## Optimización para PC antigua
 
@@ -315,4 +315,4 @@ Tkinter para la pantalla, PyAarlo para Arlo y ONVIF local para el movimiento.
 
 Nombre: **Cámaras Toapanta**  
 Autor: **Jimmy Toapanta**  
-Versión: **1.6.2 — sesión Arlo de un solo ingreso, pantalla completa sin franjas y actualizaciones desde GitHub**
+Versión: **1.6.10**

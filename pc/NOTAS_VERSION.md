@@ -1,3 +1,11 @@
+## Cámaras Toapanta PC 1.6.10
+
+- El instalador recupera pip dentro del entorno privado cuando falta la copia
+  incluida con Python. También reconoce Python 3.10–3.12 desde el PATH.
+- El instalador carga el visor y Tcl/Tk antes de confirmar que terminó.
+- La configuración inicial deja vacía la URL de la cámara genérica y avisa si
+  se intenta guardar la dirección de ejemplo 192.0.2.10.
+
 ## Cámaras Toapanta PC 1.6.9
 
 - La comprobación previa de Arlo ya no impide iniciar sesión salvo que Arlo
