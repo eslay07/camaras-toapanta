@@ -1,3 +1,9 @@
+## Cámaras Toapanta PC 1.6.11
+
+- El visor respeta la pausa de Arlo al reconectar y tras actualizar.
+- Las respuestas 403 y 429 conservan la confianza guardada de la PC.
+- Guardar ajustes de la cámara genérica reutiliza la sesión Arlo activa.
+
 ## Cámaras Toapanta PC 1.6.10
 
 - El instalador recupera pip dentro del entorno privado cuando falta la copia

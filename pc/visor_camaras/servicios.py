@@ -135,18 +135,20 @@ def _archive_stale_arlo_auth(storage: Path) -> bool:
     return moved
 
 
-_QUICK_START_REJECTED = re.compile(r"quick start failed:\s*(4\d\d)")
+_QUICK_START_REJECTED = re.compile(r"quick start failed:\s*401\b")
 
 
 def _should_renew_arlo_auth(messages: List[str]) -> bool:
-    """Renueva la confianza solo si Arlo la rechazó explícitamente (4xx).
+    """Renueva la confianza solo si Arlo la rechazó explícitamente (401).
 
     Antes también se renovaba ante "token validation failed" o "pairing:
     failed", que suelen ser cortes de red. Eso borraba las cookies de
     confianza y obligaba a escribir el código en cada reconexión.
     """
     details = " ".join(messages).casefold()
-    return bool(_QUICK_START_REJECTED.search(details))
+    return bool(_QUICK_START_REJECTED.search(details)) and not any(
+        code in details for code in ("429", "403")
+    )
 
 
 _TRANSIENT_MARKERS = (
@@ -314,7 +316,7 @@ def _arlo_failure_message(
     if "429" in details:
         return (
             "Arlo limitó temporalmente los intentos de inicio de sesión. "
-            "Espere 15 minutos sin volver a intentar y abra nuevamente la aplicación."
+            "Respete la pausa indicada en el visor antes de volver a intentar."
         )
     if "dnserror" in details or "name resolution" in details:
         return "La PC no pudo resolver el servidor de Arlo. Revise DNS e Internet."

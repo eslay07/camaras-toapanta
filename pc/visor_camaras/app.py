@@ -32,7 +32,6 @@ from .servicios import (
     ArloCameraInfo,
     ArloSession,
     ArloTransientError,
-    next_strategy,
     OnvifPtzController,
     StreamSpec,
     add_url_credentials,
@@ -796,11 +795,6 @@ class SecurityApp:
         if self.config.version_instalada != __version__:
             previous = self.config.version_instalada
             self.config.version_instalada = __version__
-            # La pausa de Arlo se respeta también tras actualizar, salvo si la
-            # puso solo la comprobación previa (no hubo intento de sesión).
-            if "no se intentó iniciar sesión" in self.config.arlo_ultimo_error:
-                self.config.arlo_bloqueo_hasta = 0.0
-                self.config.arlo_bloqueos_seguidos = 0
             save_config(self.config)
             if previous:
                 self.root.after(
@@ -899,7 +893,7 @@ class SecurityApp:
         tk.Button(
             self._top,
             text="Reconectar",
-            command=self.reconnect_button,
+            command=self.connect,
             bg=ACCENT,
             fg="#052319",
             activebackground="#59E0AD",
@@ -1371,10 +1365,15 @@ class SecurityApp:
         self.root.wait_window(dialog)
         if dialog.result is None:
             return
+        arlo_changed = (
+            self.config.arlo.usuario != dialog.result.config.arlo.usuario
+            or self._arlo_password != dialog.result.arlo_password
+            or self.config.arlo.segundo_factor != dialog.result.config.arlo.segundo_factor
+        )
         self.config = dialog.result.config
         self._arlo_password = dialog.result.arlo_password
         self._generic_password = dialog.result.generic_password
-        self.connect(force_login=True)
+        self.connect(force_login=arlo_changed)
 
     def _passwords_for_session(self) -> bool:
         if self.config.arlo.usuario and not self._arlo_password:
@@ -1410,24 +1409,7 @@ class SecurityApp:
                 self._generic_password = value
         return True
 
-    def reconnect_button(self) -> None:
-        pause = self.config.arlo_bloqueo_hasta - time.time()
-        if pause > 0 and self.config.arlo.usuario:
-            until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
-            if not messagebox.askyesno(
-                "Arlo en pausa",
-                f"Arlo bloqueó temporalmente los inicios de sesión de esta PC.\n"
-                f"El visor se conectará solo a las {until}.\n\n"
-                "Intentar ahora puede alargar el bloqueo. ¿Intentar de todas formas?",
-                parent=self.root,
-            ):
-                self.connect()
-                return
-            self.connect(ignore_pause=True)
-            return
-        self.connect()
-
-    def connect(self, force_login: bool = False, ignore_pause: bool = False) -> None:
+    def connect(self, force_login: bool = False) -> None:
         if self.demo:
             self.start_demo()
             return
@@ -1482,7 +1464,7 @@ class SecurityApp:
         self._sync_audio()
 
         pause = self.config.arlo_bloqueo_hasta - time.time()
-        if self.config.arlo.usuario and pause > 0 and not ignore_pause:
+        if self.config.arlo.usuario and pause > 0:
             until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
             for key in ("arlo1", "arlo2"):
                 self.panels[key].set_status("waiting", "En pausa")
@@ -1838,7 +1820,6 @@ class SecurityApp:
             wait_seconds = steps[min(self.config.arlo_bloqueos_seguidos, len(steps)) - 1]
             self.config.arlo_bloqueo_hasta = time.time() + int(wait_seconds)
             self.config.arlo_ultimo_error = str(blocked_message)[:400]
-            self.config.arlo_metodo = next_strategy(self.config.arlo_metodo)
             save_config(self.config)
         elif event_type == "arlo_error":
             message, transient, retry_after = payload
@@ -2010,7 +1991,7 @@ class SecurityApp:
     def _retry_arlo(self) -> None:
         self._arlo_retry_job = None
         if not self._closing.is_set() and not self._privacy_active:
-            self.connect(ignore_pause=time.time() >= self.config.arlo_bloqueo_hasta - 10)
+            self.connect()
 
     def _poll(self) -> None:
         if self._closing.is_set():
