@@ -12,6 +12,7 @@ from urllib3.exceptions import HTTPError
 from .app import ACCENT, BG, BLUE, MUTED, SURFACE, TEXT, WARNING, CameraPanel
 from .configuracion import SecretStore
 from .enlace_pc import KEYS, LinkClient, cipher, parse_address
+from .presentacion import stack_arlo_pair
 
 NOTICES = {
     "offline": "Esperando la PC principal. Verifique que esté encendida y el visor esté abierto.",
@@ -31,6 +32,7 @@ class SecondaryViewer:
         self.panels = {}
         self.states = {}
         self.focus = ""
+        self.full = False
         self.current = ""
         self.remember = False
         self.dialog = None
@@ -42,7 +44,7 @@ class SecondaryViewer:
         y = max(0, (root.winfo_screenheight() - height - 60) // 2)
         root.geometry(f"{width}x{height}+{x}+{y}")
         root.minsize(630, 400)
-        bar = tk.Frame(root, bg=BG)
+        bar = self.bar = tk.Frame(root, bg=BG)
         bar.pack(fill="x", padx=18, pady=12)
         tk.Label(bar, text="Arlo", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 18)).pack(side="left")
         tk.Label(bar, text="SEGUNDA PC   /   SOLO VIDEO", bg=BG, fg=ACCENT,
@@ -56,10 +58,13 @@ class SecondaryViewer:
         self.status.pack(side="bottom", fill="x", padx=18, pady=10)
         self.content = tk.Frame(root, bg=BG)
         self.content.pack(fill="both", expand=True, padx=12)
+        # La cuadrícula debe conservar el tamaño de la ventana al ampliar una
+        # sola cámara y volver a las dos, incluso si el video aún no ha llegado.
+        self.content.grid_propagate(False)
         self.content.rowconfigure(0, weight=1)
         for i, key in enumerate(KEYS):
             self.panels[key] = CameraPanel(
-                self.content, f"Arlo {i+1}", lambda k=key: self.toggle(k), mode_provider=lambda: "completo"
+                self.content, f"Arlo {i+1}", lambda k=key: self.toggle(k)
             )
             self.content.columnconfigure(i, weight=1, uniform="view")
         self.layout()
@@ -78,24 +83,44 @@ class SecondaryViewer:
         root.after(150, self.setup)
 
     def layout(self):
+        stacked = self.full and not self.focus and stack_arlo_pair(
+            self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        )
+        self.content.rowconfigure(1, weight=1 if stacked else 0)
         for i, (name, panel) in enumerate(self.panels.items()):
             panel.grid_forget()
             panel._fullscreen_button.configure(text="↙" if self.focus else "↗")
-            if not self.focus or name == self.focus:
+            if stacked:
+                panel.grid(row=i, column=0, columnspan=2, sticky="nsew", pady=1)
+            elif not self.focus or name == self.focus:
                 panel.grid(row=0, column=0 if self.focus else i, columnspan=2 if self.focus else 1,
-                           sticky="nsew", padx=5)
+                           sticky="nsew", padx=1 if self.full else 5)
 
     def toggle(self, key):
         self.focus = "" if self.focus else key
         self.layout()
 
     def fullscreen(self):
-        self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
+        self.set_fullscreen(not self.full)
+
+    def set_fullscreen(self, enabled):
+        self.full = enabled
+        if enabled:
+            self.bar.pack_forget()
+            self.status.pack_forget()
+            self.content.pack_configure(padx=0)
+        else:
+            self.bar.pack(fill="x", padx=18, pady=12, before=self.content)
+            self.status.pack(side="bottom", fill="x", padx=18, pady=10, before=self.content)
+            self.content.pack_configure(padx=12)
+        for panel in self.panels.values():
+            panel.set_focus_mode(enabled)
+        self.root.attributes("-fullscreen", enabled)
+        self.layout()
 
     def restore(self):
-        self.root.attributes("-fullscreen", False)
         self.focus = ""
-        self.layout()
+        self.set_fullscreen(False)
 
     def setup(self):
         if self.dialog and self.dialog.winfo_exists():

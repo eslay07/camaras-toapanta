@@ -1,3 +1,9 @@
+## Cámaras Toapanta PC 1.6.13
+
+- Con dos o tres cámaras, **Pantalla completa** y `F11` muestran todos los bordes del video. También funciona si la versión anterior tenía guardado **Llenar** o **Estirar**.
+- En monitores 4:3 y 16:10 las dos Arlo se colocan una sobre la otra. La cámara genérica de doble lente conserva ambas imágenes completas y la separación roja queda entre las lentes.
+- El visor de la segunda PC también aprovecha la pantalla completa. Pulse `Esc` para volver a los controles.
+
 ## Cámaras Toapanta PC 1.6.12
 
 - Windows 7 SP1 de 64 bits usa Python 3.8.10. Los controles de configuración y conexión caben en 800 × 600.

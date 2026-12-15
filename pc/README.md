@@ -120,14 +120,17 @@ marca, modelo y protocolo privado.
 - `↗` en una cámara: muestra únicamente esa cámara, ocultando todos los demás
   controles y elementos de Windows.
 - Doble clic sobre el video: abre esa cámara en pantalla completa.
-- **Pantalla completa** o `F11`: oculta los controles y conserva exactamente
-  la vista actual de una, dos o tres cámaras. Las cámaras ocupan toda la
-  pantalla, separadas por 1 píxel, sin cabeceras ni bordes.
-- **Ajuste** (botón, tecla `A` o clic derecho sobre el video): alterna entre
-  **Llenar** (toda la pantalla, sin franjas negras), **Completa** (imagen
-  entera, puede dejar franjas) y **Estirar**. La ventana normal y la pantalla
-  completa recuerdan su ajuste por separado; en pantalla completa el valor
-  inicial es **Llenar**.
+- **Pantalla completa** o `F11` oculta los controles. Con dos o tres cámaras
+  cada imagen entra en su panel sin recortes ni deformación. Puede quedar
+  espacio oscuro en los bordes. Si amplía una de esas cámaras también se ve
+  completa. En pantallas 4:3 y 16:10, las dos Arlo se ven una sobre la otra
+  para aprovechar mejor el espacio. Con la genérica al lado se conservan
+  las dos columnas.
+- **Ajuste**, la tecla `A` o un clic derecho alternan entre **Llenar**
+  (puede recortar), **Completa** (mantiene toda la imagen) y **Estirar**
+  (cambia las proporciones). Al volver a pantalla completa desde una vista
+  de dos o tres cámaras se recupera **Completa**. La ventana normal y la
+  vista de una sola cámara conservan sus preferencias independientes.
 - La **cámara genérica** muestra sus dos lentes separadas por una **línea
   roja**. En paneles muy anchos (fila inferior de la vista de tres cámaras)
   las lentes se colocan lado a lado.
@@ -210,4 +213,4 @@ Tkinter para la pantalla, PyAarlo para Arlo y ONVIF local para el movimiento.
 
 Nombre: **Cámaras Toapanta**  
 Autor: **Jimmy Toapanta**  
-Versión **1.6.12**
+Versión **1.6.13**

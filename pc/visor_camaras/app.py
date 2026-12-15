@@ -40,7 +40,9 @@ from .servicios import (
 )
 from . import __version__
 from . import actualizaciones
-from .presentacion import MODE_FILL, MODE_LABELS, compose, next_mode, normalize_mode
+from .presentacion import (
+    MODE_FIT, MODE_LABELS, compose, next_mode, normalize_mode, stack_arlo_pair,
+)
 from .puente_android import AndroidBridge
 from .enlace_pc import new_key
 from .video import AudioStatus, AudioWorker, DemoWorker, VideoStatus, VideoWorker
@@ -594,7 +596,10 @@ class CameraPanel(tk.Frame):
         self._photo: ImageTk.PhotoImage | None = None
         self._last_frame: np.ndarray | None = None
         self._dual_lens = dual_lens
-        self._mode_provider = mode_provider or (lambda: MODE_FILL)
+        self._mode_provider = mode_provider or (lambda: MODE_FIT)
+        # El tamaño lo decide la cuadrícula. El último fotograma no debe
+        # agrandar la celda al cambiar de vista o salir de pantalla completa.
+        self.pack_propagate(False)
         self._render_pending = False
 
         self._header = tk.Frame(self, bg=SURFACE_2, height=48)
@@ -654,6 +659,10 @@ class CameraPanel(tk.Frame):
             self,
             text="Esperando configuración",
             bg="#05080D",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
             fg=MUTED,
             font=("Segoe UI", 12),
             anchor="center",
@@ -667,8 +676,7 @@ class CameraPanel(tk.Frame):
             self._display.bind("<Button-3>", lambda _event: cycle_mode_action())
 
     def set_focus_mode(self, enabled: bool) -> None:
-        # En pantalla completa se quitan cabecera y borde: el video ocupa
-        # cada píxel del panel.
+        # Reservar toda la celda al video, sin tapar sus bordes.
         if enabled:
             self._header.pack_forget()
             self.configure(highlightthickness=0)
@@ -771,6 +779,7 @@ class SecurityApp:
         self._reactivate_arlo_pending = False
         self._camera_fullscreen_key: str | None = None
         self._global_fullscreen = False
+        self._multi_fit_mode = MODE_FIT
         self.android_bridge = AndroidBridge(
             lambda: self.stream_specs,
             self.config.android_codigo,
@@ -1226,8 +1235,13 @@ class SecurityApp:
     def _is_fullscreen(self) -> bool:
         return self._global_fullscreen or self._camera_fullscreen_key is not None
 
+    def _multi_fullscreen(self) -> bool:
+        return self._is_fullscreen() and self.config.vista in ("dual", "three")
+
     def _current_fit_mode(self) -> str:
-        """Pantalla completa y ventana recuerdan su propio ajuste."""
+        """Al ampliar una vista múltiple, mostrar todo aunque antes se usara Llenar."""
+        if self._multi_fullscreen():
+            return self._multi_fit_mode
         if self._is_fullscreen():
             return normalize_mode(self.config.ajuste_video)
         return normalize_mode(self.config.ajuste_ventana)
@@ -1238,13 +1252,19 @@ class SecurityApp:
 
     def cycle_fit_mode(self) -> None:
         """Llenar (sin franjas) → Completa → Estirar. Atajo: tecla A o clic derecho."""
-        if self._is_fullscreen():
+        if self._multi_fullscreen():
+            # El cambio manual vale hasta salir de esta vista. No modificar
+            # la preferencia de la ventana ni la de una cámara individual.
+            self._multi_fit_mode = next_mode(self._multi_fit_mode)
+            label = MODE_LABELS[self._multi_fit_mode] + " (vista múltiple)"
+        elif self._is_fullscreen():
             self.config.ajuste_video = next_mode(self.config.ajuste_video)
             label = MODE_LABELS[self.config.ajuste_video] + " (pantalla completa)"
         else:
             self.config.ajuste_ventana = next_mode(self.config.ajuste_ventana)
             label = MODE_LABELS[self.config.ajuste_ventana] + " (ventana)"
-        save_config(self.config)
+        if not self._multi_fullscreen():
+            save_config(self.config)
         self._update_fit_button()
         for panel in self.panels.values():
             panel.refresh()
@@ -1399,8 +1419,6 @@ class SecurityApp:
     def _apply_layout(self) -> None:
         for panel in self.panels.values():
             panel.grid_forget()
-        # En pantalla completa la separación entre cámaras es mínima (1 px)
-        # para aprovechar toda la pantalla sin franjas.
         fullscreen = self._is_fullscreen()
         gap = 1 if fullscreen else 6
         self._content.configure(bg="#000000" if fullscreen else BG)
@@ -1430,22 +1448,21 @@ class SecurityApp:
             )
             self._secondary_combo.configure(state="disabled")
         elif self.config.vista == "dual":
+            stacked = fullscreen and "generica" not in visible and stack_arlo_pair(
+                self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            )
             self._content.grid_rowconfigure(0, weight=1)
-            self._content.grid_rowconfigure(1, weight=0)
-            self.panels[visible[0]].grid(
-                row=0,
-                column=0,
-                rowspan=2,
-                sticky="nsew",
-                padx=(0, gap),
-            )
-            self.panels[visible[1]].grid(
-                row=0,
-                column=1,
-                rowspan=2,
-                sticky="nsew",
-                padx=(gap, 0),
-            )
+            self._content.grid_rowconfigure(1, weight=1 if stacked else 0)
+            for index, key in enumerate(visible):
+                margin = (gap, 0) if index else (0, gap)
+                if stacked:
+                    self.panels[key].grid(
+                        row=index, column=0, columnspan=2, sticky="nsew", pady=margin
+                    )
+                else:
+                    self.panels[key].grid(
+                        row=0, column=index, rowspan=2, sticky="nsew", padx=margin
+                    )
             self._secondary_combo.configure(state="readonly")
         else:
             self._content.grid_rowconfigure(0, weight=1)
@@ -2270,6 +2287,7 @@ class SecurityApp:
             return
         self._global_fullscreen = False
         self._camera_fullscreen_key = key
+        self._multi_fit_mode = MODE_FIT
         self._top.pack_forget()
         self._toolbar.pack_forget()
         self._content.pack_configure(padx=0, pady=0)
@@ -2286,6 +2304,7 @@ class SecurityApp:
                 return
             self._camera_fullscreen_key = None
             self._global_fullscreen = True
+            self._multi_fit_mode = MODE_FIT
             self._top.pack_forget()
             self._toolbar.pack_forget()
             self._content.pack_configure(padx=0, pady=0)

@@ -52,6 +52,11 @@ def next_mode(mode: str) -> str:
     return FIT_MODES[(FIT_MODES.index(current) + 1) % len(FIT_MODES)]
 
 
+def stack_arlo_pair(width: int, height: int) -> bool:
+    """En monitores 4:3 o 16:10, dos filas dan más espacio a cada video 16:9."""
+    return 0 < width * 3 < height * 5
+
+
 def is_dual_stacked(width: int, height: int) -> bool:
     return width > 0 and height >= width * _DUAL_MIN_RATIO
 
@@ -107,6 +112,33 @@ def placement(
     return (crop_x, crop_y, crop_x + visible_w, crop_y + visible_h), (0, 0, width, height)
 
 
+def _fit_lenses(rgb: np.ndarray, width: int, height: int) -> Image.Image:
+    """Dar a la línea divisoria su propio espacio, sin pintar sobre las lentes."""
+    vertical = width / height >= _SIDE_BY_SIDE_PANEL_RATIO
+    thickness = max(2, min(width, height) // 160)
+    area_w = (width - thickness) // 2 if vertical else width
+    area_h = height if vertical else (height - thickness) // 2
+    middle = rgb.shape[0] // 2
+    canvas = Image.new("RGB", (width, height), BACKGROUND)
+    for index, lens in enumerate((rgb[:middle], rgb[middle:])):
+        _, (_, _, w, h) = placement(lens.shape[1], lens.shape[0], area_w, area_h, MODE_FIT)
+        image = Image.fromarray(np.ascontiguousarray(lens)).resize((w, h), Image.BILINEAR)
+        x = (width - w) // 2
+        y = (height - h) // 2
+        if vertical:
+            split = (width - thickness) // 2
+            x = split + thickness if index else split - w
+            if not index:
+                canvas.paste(SEPARATOR_COLOR, (split, y, split + thickness, y + h))
+        else:
+            split = (height - thickness) // 2
+            y = split + thickness if index else split - h
+            if not index:
+                canvas.paste(SEPARATOR_COLOR, (x, split, x + w, split + thickness))
+        canvas.paste(image, (x, y))
+    return canvas
+
+
 def compose(
     frame_bgr: np.ndarray,
     width: int,
@@ -117,7 +149,9 @@ def compose(
     """Genera la imagen final del panel, sin franjas en modo llenar/estirar."""
     rgb = frame_bgr[:, :, ::-1]
     orientation: Optional[str] = None
-    if dual and is_dual_stacked(rgb.shape[1], rgb.shape[0]):
+    if dual and rgb.shape[0] >= 2 and is_dual_stacked(rgb.shape[1], rgb.shape[0]):
+        if normalize_mode(mode) == MODE_FIT and min(width, height) >= 4:
+            return _fit_lenses(rgb, width, height)
         rgb, orientation = arrange_dual(rgb, width, height)
 
     source_h, source_w = rgb.shape[:2]
