@@ -80,6 +80,8 @@ def check_latest(current: str = __version__, timeout: float = 10) -> Optional[Up
         if not tag.startswith(TAG_PREFIX):
             continue
         version = tag[len(TAG_PREFIX):]
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
+            continue
         if best is not None and parse_version(version) <= parse_version(best.version):
             continue
         download = ""
@@ -126,6 +128,9 @@ def update_mode(target: Optional[Path] = None) -> str:
     if os.name != "nt":
         return ""
     target = target or pc_directory()
+    if (target / "runtime" / "python.exe").is_file():
+        # El ZIP estándar no actualiza el intérprete de la edición portátil.
+        return ""
     if git_root(target) is not None:
         return "git" if shutil.which("git") else ""
     return "zip"
@@ -187,6 +192,8 @@ def download_update(
     progress: Optional[Callable[[str], None]] = None,
 ) -> Path:
     """Descarga y descomprime la versión; devuelve la carpeta pc preparada."""
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", info.version):
+        raise ValueError("Versión de actualización no válida.")
     work = Path(tempfile.gettempdir()) / "CamarasToapanta_actualizacion" / info.version
     if work.exists():
         shutil.rmtree(str(work), ignore_errors=True)
@@ -208,10 +215,11 @@ def download_update(
     if progress:
         progress("Verificando el paquete descargado…")
     extracted = work / "contenido"
+    root_path = extracted.resolve()
     with zipfile.ZipFile(str(archive)) as package:
         for member in package.namelist():
             destination = (extracted / member).resolve()
-            if not str(destination).startswith(str(extracted.resolve())):
+            if destination != root_path and root_path not in destination.parents:
                 raise ValueError("El paquete contiene rutas no válidas.")
         package.extractall(str(extracted))
     root = _find_pc_root(extracted)
@@ -254,13 +262,18 @@ def write_update_script(staged: Optional[Path], target: Optional[Path] = None) -
     lines += [
         f'cd /d "{target}"',
         'call "INSTALAR_UNA_VEZ.bat" /silencioso',
+        "if errorlevel 1 (",
+        "  echo No se pudo completar la instalacion. Ejecute INSTALAR_UNA_VEZ.bat al recuperar la conexion.",
+        "  pause",
+        "  exit /b 1",
+        ")",
         'start "" "CAMARAS_TOAPANTA.bat"',
         "exit /b 0",
     ]
     # cmd.exe interpreta los .bat con la página de códigos OEM de la consola
     # (p. ej. 850): así funcionan rutas con tildes como "Cámaras".
     encoding = "oem" if os.name == "nt" else "utf-8"
-    script.write_text("\r\n".join(lines) + "\r\n", encoding=encoding)
+    script.write_bytes(("\r\n".join(lines) + "\r\n").encode(encoding))
     return script
 
 

@@ -1,3 +1,15 @@
+## Cámaras Toapanta PC 1.6.12
+
+- Windows 7 SP1 de 64 bits usa Python 3.8.10. Los controles de configuración y conexión caben en 800 × 600.
+- Arlo valida primero la sesión guardada. Si ha vencido y Windows guardó la contraseña, intenta renovarla con la confianza de esta PC. Si Arlo exige una verificación nueva, pulse **Reconectar**.
+- El visor admite el código de seis dígitos por correo o SMS y la aprobación en Arlo Secure según los métodos de la cuenta. Conserva ceros iniciales y acepta espacios o guiones.
+- Las pausas locales por 403 y 429 se conservan al cerrar. El visor muestra la hora del siguiente intento. Un 403 puede persistir por decisión del servicio.
+- El video seguro de Arlo usa FFmpeg y vuelve a solicitar la imagen si se interrumpe. La señal **En vivo** aparece solo después de recibir video.
+- Para ver Arlo en dos PC, active **Otra PC** en la principal y abra `SEGUNDA_PC.bat` en la otra. El enlace local cifrado requiere la principal encendida y el visor abierto. La segunda PC recibe solo video y no inicia sesión en Arlo.
+- La cámara genérica sigue usando su dirección RTSP local en el visor principal.
+
+Consulte [Instalación y vínculo entre equipos](https://github.com/eslay07/camaras-toapanta/blob/pc-v1.6.12/pc/INSTALAR_PRIMERA_VEZ.md).
+
 ## Cámaras Toapanta PC 1.6.11
 
 - El visor respeta la pausa de Arlo al reconectar y tras actualizar.

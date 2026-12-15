@@ -2,6 +2,7 @@
 setlocal
 cd /d "%~dp0"
 title Instalador - Camaras Toapanta
+if exist "runtime\python.exe" goto portable
 set "NO_PAUSE="
 if /i "%~1"=="/silencioso" set "NO_PAUSE=1"
 
@@ -22,6 +23,15 @@ python -c "%CHECK_PYTHON%" >nul 2>nul
 if not errorlevel 1 (
   set "PY_COMMAND=python"
   goto create_venv
+)
+rem El instalador de Python 3.8.10 puede dejarlo fuera del PATH.
+set "PYTHON38=%LOCALAPPDATA%\Programs\Python\Python38\python.exe"
+if exist "%PYTHON38%" (
+  "%PYTHON38%" -c "import sys, tkinter; assert sys.version_info[:3] == (3,8,10)" >nul 2>nul
+  if not errorlevel 1 (
+    set PY_COMMAND="%PYTHON38%"
+    goto create_venv
+  )
 )
 echo No se encontro Python con Tcl/Tk.
 echo Use Python 3.8.10 en Windows 7 o Python 3.10-3.12 en Windows 10/11.
@@ -57,7 +67,7 @@ if errorlevel 1 (
   if not defined NO_PAUSE pause
   exit /b 1
 )
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --no-deps "pyaarlo==0.8.0.22"
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --no-deps "pyaarlo==0.8.0.27"
 if errorlevel 1 (
   echo No se pudo instalar el acceso Arlo.
   if not defined NO_PAUSE pause
@@ -74,7 +84,7 @@ if errorlevel 1 (
 )
 
 :installation_complete
-".venv\Scripts\python.exe" -c "from visor_camaras.app import main; import tkinter; tkinter.Tcl()"
+".venv\Scripts\python.exe" -c "from importlib.metadata import version; assert version('pyaarlo') == '0.8.0.27'; from visor_camaras.app import main; import tkinter; tkinter.Tcl()"
 if errorlevel 1 goto venv_error
 echo.
 echo Instalacion terminada. Ya puede abrir CAMARAS_TOAPANTA.bat
@@ -88,3 +98,10 @@ echo Cierre otras ventanas de Camaras Toapanta y vuelva a ejecutar este archivo.
 echo En Windows 7 use Python 3.8.10 de 64 bits.
 if not defined NO_PAUSE pause
 exit /b 1
+
+:portable
+call "VERIFICAR_ENTORNO.bat" %1
+if errorlevel 1 exit /b 1
+echo Instalacion terminada. El visor portatil ya incluye Python.
+if /i not "%~1"=="/silencioso" pause
+exit /b 0

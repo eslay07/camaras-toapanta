@@ -72,6 +72,7 @@ class AppConfig:
     privacidad: bool = False
     android_codigo: str = field(default_factory=new_bridge_code)
     android_puerto: int = 8765
+    compartir_arlo_pc: bool = False
     ajuste_video: str = "llenar"      # pantalla completa
     ajuste_ventana: str = "completo"  # ventana normal
     buscar_actualizaciones: bool = True
@@ -154,6 +155,7 @@ def load_config() -> AppConfig:
         audio_habilitado=bool(raw.get("audio_habilitado", False)),
         privacidad=bool(raw.get("privacidad", False)),
         android_codigo=bridge_code,
+        compartir_arlo_pc=raw.get("compartir_arlo_pc") is True,
         android_puerto=_safe_int(raw.get("android_puerto", 8765), 8765),
         ajuste_video=ajuste,
         ajuste_ventana=ajuste_ventana,

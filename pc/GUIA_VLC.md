@@ -12,22 +12,24 @@ Aplicación hecha por **Jimmy Toapanta**.
 
 ## Enlaces
 
+Sustituya `192.0.2.10:8765` y `CODIGO` por la dirección y el código de ocho cifras que muestra **Android** en el visor principal. La clave de **Otra PC** solo sirve con `SEGUNDA_PC.bat`.
+
 ### Cámara genérica
 
 ```text
-http://192.0.2.10:8765/vlc/generica.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/generica.m3u?codigo=CODIGO
 ```
 
-### Arlo — Puerta Principal
+### Arlo 1
 
 ```text
-http://192.0.2.10:8765/vlc/arlo1.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/arlo1.m3u?codigo=CODIGO
 ```
 
-### Arlo — Entrada Perchas
+### Arlo 2
 
 ```text
-http://192.0.2.10:8765/vlc/arlo2.m3u?codigo=871066
+http://192.0.2.10:8765/vlc/arlo2.m3u?codigo=CODIGO
 ```
 
 ## VLC en Android
@@ -61,5 +63,4 @@ Los tres enlaces respetan el botón **Detener todo** de Cámaras Toapanta. VLC
 reproduce el video y el audio, pero no mueve la cámara genérica. Para usar
 las flechas PTZ, abra Cámaras Toapanta en Windows o Android.
 
-El código `871066` protege los enlaces dentro de la red local. No publique
-estos enlaces en Internet ni abra el puerto `8765` en el router.
+Utilice VLC únicamente en una red local de confianza. Evite compartir los enlaces o abrir el puerto del visor en el router.

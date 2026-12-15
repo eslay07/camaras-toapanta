@@ -1,187 +1,25 @@
 from __future__ import annotations
 
-import builtins
 import os
 import logging
 import pickle
-import re
 import shutil
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import requests
-import pyaarlo.cfg as pyaarlo_cfg
 from pyaarlo import PyArlo
 
+from .autenticacion import Verification, create_client
 from .configuracion import ArloConfig, app_data_dir
 
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _install_pyaarlo_session_reuse() -> None:
-    """Reutiliza el token guardado y limita los inicios de sesión en PyAarlo 0.8.
-
-    PyAarlo 0.8 envía un inicio de sesión completo (POST /api/auth) cada vez
-    que se abre el programa y, si falla, lo repite hasta 3 veces. La protección
-    de Arlo limita esa ruta por equipo: tras varios intentos responde 403
-    aunque la contraseña sea correcta. Aquí:
-
-    1. si el token guardado sigue vigente se valida con una consulta GET y se
-       entra sin POST /api/auth (como hace la app Android): sin código y sin
-       contar como intento de inicio de sesión;
-    2. si hay que iniciar sesión, se envía un solo POST: ante 403/429 no se
-       insiste dentro del mismo intento.
-    """
-    try:
-        from pyaarlo import backend as pyaarlo_backend
-        from pyaarlo.util import to_b64
-    except Exception:
-        LOGGER.warning("No se pudo ajustar PyAarlo; se usa su comportamiento original.")
-        return
-    backend_class = pyaarlo_backend.ArloBackEnd
-    if getattr(backend_class, "_camaras_toapanta_patch", False):
-        return
-    original_auth = backend_class._auth
-    original_auth_post = backend_class.auth_post
-    auth_path = getattr(pyaarlo_backend, "AUTH_PATH", "/api/auth")
-
-    def auth_reusing_token(self):  # type: ignore[no-untyped-def]
-        token = getattr(self, "_token", None)
-        user_id = getattr(self, "_user_id", None)
-        if token and user_id:
-            try:
-                expires = float(getattr(self, "_expires_in", 0) or 0)
-            except (TypeError, ValueError):
-                expires = 0.0
-            if expires > 1e12:
-                expires /= 1000.0
-            if not expires or expires > time.time() + 300:
-                self._token64 = to_b64(token)
-                try:
-                    valid = bool(self._validate())
-                except Exception:
-                    valid = False
-                if valid:
-                    self._needs_pairing = False
-                    LOGGER.info("Arlo: sesión guardada reutilizada (sin nuevo inicio de sesión).")
-                    return pyaarlo_backend.AuthResult.SUCCESS
-                LOGGER.info("Arlo: la sesión guardada venció; se inicia sesión de nuevo.")
-        self._camaras_auth_rejected = None
-        return original_auth(self)
-
-    def auth_post_once(self, path, params=None, headers=None, raw=False, timeout=None, cookies=None):  # type: ignore[no-untyped-def]
-        if path == auth_path:
-            rejected = getattr(self, "_camaras_auth_rejected", None)
-            if rejected is not None:
-                # No repetir el POST bloqueado: devolver el mismo resultado.
-                return rejected, None
-            code, body = original_auth_post(self, path, params, headers, raw, timeout, cookies)
-            if code in (403, 429, 503) or (body is None and code != 200):
-                self._camaras_auth_rejected = code
-            return code, body
-        return original_auth_post(self, path, params, headers, raw, timeout, cookies)
-
-    backend_class._auth = auth_reusing_token
-    backend_class.auth_post = auth_post_once
-    backend_class._camaras_toapanta_patch = True
-
-
-_install_pyaarlo_session_reuse()
-
-
-class _ArloLoginCapture(logging.Handler):
-    """Conserva únicamente mensajes de autenticación para explicar el fallo."""
-
-    def __init__(self) -> None:
-        super().__init__(level=logging.WARNING)
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self.messages.append(record.getMessage())
-        except Exception:
-            pass
-
-
-def _archive_stale_arlo_auth(storage: Path) -> bool:
-    """Aparta solo las cookies de confianza vencidas.
-
-    session.pickle se conserva porque guarda el identificador estable de esta
-    PC (device_id). Si se borrara, Arlo vería un dispositivo nuevo y pediría
-    el código en cada renovación.
-    """
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    moved = False
-    for filename in ("cookies.txt",):
-        source = storage / filename
-        if not source.exists():
-            continue
-        candidate = storage / f"{filename}.vencido-{stamp}"
-        counter = 1
-        while candidate.exists():
-            candidate = storage / f"{filename}.vencido-{stamp}-{counter}"
-            counter += 1
-        try:
-            source.replace(candidate)
-            moved = True
-        except OSError:
-            LOGGER.warning("No se pudo apartar la sesión Arlo local vencida.")
-    return moved
-
-
-_QUICK_START_REJECTED = re.compile(r"quick start failed:\s*401\b")
-
-
-def _should_renew_arlo_auth(messages: List[str]) -> bool:
-    """Renueva la confianza solo si Arlo la rechazó explícitamente (401).
-
-    Antes también se renovaba ante "token validation failed" o "pairing:
-    failed", que suelen ser cortes de red. Eso borraba las cookies de
-    confianza y obligaba a escribir el código en cada reconexión.
-    """
-    details = " ".join(messages).casefold()
-    return bool(_QUICK_START_REJECTED.search(details)) and not any(
-        code in details for code in ("429", "403")
-    )
-
-
-_TRANSIENT_MARKERS = (
-    "429",
-    "dnserror",
-    "name resolution",
-    "connecttimeout",
-    "connectionerror",
-    "timed out",
-    "sslerror",
-    "tlserror",
-    "cloudflare",
-    " 403",
-    " 500",
-    " 502",
-    " 503",
-    " 504",
-    "error de conexión",
-)
-
-
-# Métodos de conexión. El 0 es exactamente el de la versión 1.5.5, que sí
-# conectaba en todos los equipos (incluido Windows 7). Los demás solo se usan
-# si Arlo bloquea el anterior, y nunca varios en el mismo intento: probar
-# muchos métodos seguidos parece un ataque y alarga el bloqueo de Arlo.
-CONNECTION_STRATEGIES: Tuple[Tuple[str, str, str], ...] = (
-    ("curl_cffi", "chrome", "linux"),
-    ("curl_cffi", "safari17_2_ios", "arlo"),
-    ("cloudscraper", "", "arlo"),
-)
-STRATEGY_NAMES = ("estandar", "iphone", "alterna")
-# Espera tras un bloqueo de la protección web de Arlo (403/429).
-BLOCK_WAIT_SECONDS = 30 * 60
 
 
 def _legacy_windows() -> bool:
@@ -204,165 +42,6 @@ def _curl_cffi_available() -> bool:
     except (ImportError, OSError):
         return False
     return True
-
-
-def _ordered_strategies(preferred: int) -> List[Tuple[int, Tuple[str, str, str]]]:
-    """Un solo método por intento: el preferido (o el siguiente disponible)."""
-    count = len(CONNECTION_STRATEGIES)
-    for offset in range(count):
-        index = (preferred + offset) % count
-        strategy = CONNECTION_STRATEGIES[index]
-        if strategy[0] != "curl_cffi" or _curl_cffi_available():
-            return [(index, strategy)]
-    return []
-
-
-PROBE_URL = "https://ocapi-app.arlo.com/api/getFactors?data={}"
-
-
-def probe_strategy(strategy: Tuple[str, str, str], timeout: float = 30) -> str:
-    """Comprueba si la protección web de Arlo deja pasar este método.
-
-    Una sola consulta sin credenciales (no es un inicio de sesión, no cuenta
-    como intento ni envía códigos), ejecutada en un proceso aparte: si la
-    biblioteca de red falla de forma nativa, el visor no se cierra.
-    """
-    import subprocess
-    import sys
-
-    backend, impersonate, agent = strategy
-    executable = sys.executable
-    if os.name == "nt" and executable.lower().endswith("pythonw.exe"):
-        console = executable[: -len("pythonw.exe")] + "python.exe"
-        if os.path.exists(console):
-            executable = console
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        result = subprocess.run(
-            [executable, "-m", "visor_camaras.sondeo_arlo", backend, impersonate or "-", agent],
-            cwd=str(Path(__file__).resolve().parent.parent),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-            creationflags=flags,
-        )
-    except subprocess.TimeoutExpired:
-        return "sin respuesta"
-    except OSError as exc:
-        return f"error {exc.__class__.__name__}"
-    output = result.stdout.decode("utf-8", "replace").strip().splitlines()
-    if result.returncode != 0 or not output:
-        errors = result.stderr.decode("utf-8", "replace").strip().splitlines()
-        detail = errors[-1][:60] if errors else f"código {result.returncode}"
-        return f"falla ({detail})"
-    return output[-1][:60]
-
-
-def _probe_blocked(result: str) -> bool:
-    """Solo cuenta como bloqueo una respuesta real de la protección web."""
-    return result.strip() in ("403", "429", "503", "1015", "1020")
-
-
-def next_strategy(index: int) -> int:
-    return (index + 1) % len(CONNECTION_STRATEGIES)
-
-
-def _blocked_by_web_protection(messages: List[str]) -> bool:
-    details = " ".join(messages).casefold()
-    return any(
-        marker in details
-        for marker in ("403", "cloudflare", "1020", "error de conexión")
-    )
-
-
-def _attempt_summary(messages: List[str]) -> str:
-    """Resumen corto de un intento: códigos HTTP y errores locales."""
-    text = " ".join(messages)
-    codes = sorted(set(re.findall(r"failed: (\d{3})", text)))
-    errors = sorted(set(re.findall(r"(?:request|body)-error=(\w+)", text)))
-    errors += sorted(set(re.findall(r"error de conexión: (\w+)", text)))
-    parts = codes + errors
-    return "/".join(parts) if parts else "sin respuesta"
-
-
-_SENSITIVE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|[A-Za-z0-9_\-+/=]{28,}")
-
-
-def arlo_detail(messages: List[str], limit: int = 4) -> str:
-    """Últimos mensajes de PyAarlo, sin correos ni tokens, para el diagnóstico."""
-    cleaned: List[str] = []
-    for message in messages:
-        text = _SENSITIVE.sub("…", str(message)).strip()
-        if text and text not in cleaned:
-            cleaned.append(text[:140])
-    return " | ".join(cleaned[-limit:])
-
-
-def _http_codes(messages: List[str]) -> str:
-    codes = sorted(set(re.findall(r"failed: (\d{3})", " ".join(messages))))
-    return ", ".join(codes)
-
-
-def _is_transient_arlo_failure(messages: List[str]) -> bool:
-    details = " ".join(messages).casefold()
-    return any(marker in details for marker in _TRANSIENT_MARKERS)
-
-
-def _arlo_failure_message(
-    messages: list[str], second_factor_requested: bool, session_renewed: bool
-) -> str:
-    details = " ".join(messages).casefold()
-    if "429" in details:
-        return (
-            "Arlo limitó temporalmente los intentos de inicio de sesión. "
-            "Respete la pausa indicada en el visor antes de volver a intentar."
-        )
-    if "dnserror" in details or "name resolution" in details:
-        return "La PC no pudo resolver el servidor de Arlo. Revise DNS e Internet."
-    if any(
-        marker in details
-        for marker in ("connecttimeout", "connectionerror", "sslerror", "tlserror")
-    ):
-        return (
-            "La conexión segura con Arlo fue bloqueada o agotó el tiempo. "
-            "Revise Internet, fecha y hora de Windows."
-        )
-    if "no secondary choices" in details:
-        return (
-            "Arlo no ofreció el método de segundo factor seleccionado. "
-            "Abra Configurar y elija email o SMS según su cuenta."
-        )
-    if second_factor_requested:
-        return (
-            "Arlo rechazó el código de verificación. Use solamente el código más "
-            "reciente enviado para este intento."
-        )
-    if ("request-error" in details or "error de conexión" in details) and "403" not in details:
-        return (
-            "Esta PC no pudo completar la conexión segura con Arlo (el error "
-            "ocurre en el equipo antes de recibir respuesta). Se reintentará."
-        )
-    if "403" in details or "cloudflare" in details:
-        return (
-            "Arlo limitó temporalmente los inicios de sesión de esta PC por "
-            "demasiados intentos. El visor esperará sin insistir y volverá a "
-            "intentarlo solo una vez."
-        )
-    if "401" in details:
-        return (
-            "Arlo rechazó la autenticación de esta PC. Abra Configurar, vuelva a "
-            "guardar la contraseña y use el código más reciente si se solicita."
-        )
-    if session_renewed:
-        return (
-            "Arlo no aceptó la nueva sesión local. Espere unos minutos y vuelva a "
-            "intentarlo; las sesiones de sus otros dispositivos siguen abiertas."
-        )
-    return (
-        "Arlo rechazó la sesión de esta PC. Las sesiones de los demás dispositivos "
-        "no se cerraron."
-    )
 
 
 def add_url_credentials(url: str, username: str, password: str) -> str:
@@ -424,10 +103,6 @@ class StreamSpec:
     detail: str = ""
 
 
-class ArloTransientError(ConnectionError):
-    """Fallo de red o límite temporal de Arlo: se reintenta sin pedir código."""
-
-
 class StreamUnavailableError(ConnectionError):
     """Arlo no pudo entregar una URL utilizable en este intento."""
 
@@ -443,6 +118,12 @@ class ArloStreamSource:
         self._url = ""
         self._used_remote_request = False
 
+    @property
+    def unavailable(self) -> bool:
+        # Solo se usa tras un fallo de video. La última lectura de la base puede
+        # ser antigua y no debe impedir la recuperación de una cámara.
+        return bool(getattr(self._camera, "is_unavailable", False))
+
     def __call__(self) -> str:
         with self._lock:
             if self._url:
@@ -455,6 +136,8 @@ class ArloStreamSource:
             get_stream_url = getattr(self._camera, "get_stream_url", None)
             self._detach_local_state()
             url = self._camera.start_stream(user_agent="arlo")
+            if not url and self.unavailable:
+                raise StreamUnavailableError("Arlo indica que la cámara está desconectada.")
             if not url:
                 if callable(get_stream_url):
                     time.sleep(1)
@@ -662,13 +345,9 @@ class ArloSession:
         self._camera_locks: dict[str, threading.Lock] = {}
         self._stop_lock = threading.Lock()
         self._user = ""
-        self._ask_second_factor: Optional[Callable[[str], str]] = None
-        self._second_factor_requested = False
-        self._original_input = builtins.input
+        self._verification: Verification | None = None
         self.device_id = ""
         self.connection_strategy = 0
-        self.last_diagnostic = ""
-        self.last_probe = ""
 
     @property
     def connected(self) -> bool:
@@ -678,34 +357,6 @@ class ArloSession:
         """True si ya existe una sesión activa para esa cuenta (sin re-login)."""
         return self.connected and self._user.casefold() == user.strip().casefold()
 
-    def _gui_input(self, prompt: str = "") -> str:
-        # PyAarlo pide el código con input(). El gancho queda instalado mientras
-        # la sesión existe: si PyAarlo vuelve a iniciar sesión en segundo plano
-        # (por un corte de red) el código se pide en la ventana, en vez de
-        # fallar en silencio con pythonw y reintentar sin fin.
-        repeated = self._second_factor_requested
-        self._second_factor_requested = True
-        ask = self._ask_second_factor
-        if ask is None:
-            return ""
-        if repeated:
-            return ask(
-                "Arlo envió un código NUEVO. El anterior ya no sirve: espere el "
-                "correo nuevo."
-            )
-        return ask("Arlo pide confirmar esta PC una sola vez.")
-
-    def _install_input_hook(self, ask_second_factor: Callable[[str], str]) -> None:
-        self._ask_second_factor = ask_second_factor
-        if builtins.input is not self._gui_input:
-            self._original_input = builtins.input
-            builtins.input = self._gui_input
-
-    def _remove_input_hook(self) -> None:
-        if builtins.input is self._gui_input:
-            builtins.input = self._original_input
-        self._ask_second_factor = None
-
     def connect(
         self,
         config: ArloConfig,
@@ -714,194 +365,44 @@ class ArloSession:
         status: Callable[[str], None],
         device_id: str = "",
         preferred_strategy: int = 0,
+        on_disconnect: Callable[[Exception], None] | None = None,
+        allow_login: bool = True,
+        renew_trusted: bool = False,
     ) -> list[ArloCameraInfo]:
         if not config.usuario:
             return []
-        if not password:
+        if allow_login and not password:
             raise ValueError("Falta la contraseña de Arlo.")
 
         self.stop()
-        self.last_diagnostic = ""
-        self.last_probe = ""
-        status("Comprobando la conexión con Arlo…")
-
-        self._second_factor_requested = False
-        self._install_input_hook(ask_second_factor)
-        capture = _ArloLoginCapture()
-        pyaarlo_logger = logging.getLogger("pyaarlo")
-        pyaarlo_logger.addHandler(capture)
-        session_renewed = False
+        status("Comprobando la sesión de Arlo…")
+        storage = _persistent_arlo_storage()
+        ensure_device_id(storage, config.usuario, device_id)
+        check = Verification(
+            config.segundo_factor, ask_second_factor, status,
+            on_disconnect, allow_login=allow_login, renew_trusted=renew_trusted,
+        )
+        self._verification = check
+        # El método 2 es el compatible con Windows 7. No se hace un sondeo
+        # anónimo de getFactors, que puede recibir 403 aun con una sesión válida.
+        legacy = preferred_strategy == 2 or not _curl_cffi_available()
+        self.connection_strategy = 2 if legacy else 0
         try:
-            storage = _persistent_arlo_storage()
-            ensure_device_id(storage, config.usuario, device_id)
-            had_saved_auth = (storage / "cookies.txt").exists()
-
-            # PyAarlo 0.8 ignora storage_dir en Windows y usa TEMP\.aarlo.
-            # Durante la creación se evita esa rama para que token, cookies e ID
-            # del dispositivo permanezcan en AppData entre reinicios.
-            original_system = pyaarlo_cfg.platform.system
-            pyaarlo_cfg.platform.system = lambda: "CamarasToapanta"
-            # Con la conexión alternativa (cloudscraper) PyAarlo repite todo el
-            # inicio de sesión con otra curva ECDH si algo falla. Si ya se pidió
-            # el código, esa repetición hace que Arlo envíe otro y el que el
-            # usuario escribió deja de valer. Se usa una sola curva: la misma
-            # con la que el sondeo pasó la protección web.
-            original_curves = list(pyaarlo_cfg.ECDH_CURVES)
-            pyaarlo_cfg.ECDH_CURVES[:] = ["prime256v1"]
-
-            def create_arlo(strategy: Tuple[str, str, str]) -> Optional[PyArlo]:
-                backend, impersonate, agent = strategy
-                options = dict(
-                    username=config.usuario,
-                    password=password,
-                    tfa_source="console",
-                    tfa_type=config.segundo_factor,
-                    tfa_nickname=config.usuario,
-                    storage_dir=str(storage),
-                    save_session=True,
-                    save_state=True,
-                    http_backend=backend,
-                    user_agent=agent,
-                    wait_for_initial_setup=True,
-                    library_days=0,
-                    no_media_upload=True,
-                    refresh_devices_every=0,
-                    synchronous_mode=True,
-                    request_timeout=20,
-                )
-                if impersonate:
-                    options["curl_cffi_impersonate"] = impersonate
-                try:
-                    return PyArlo(**options)
-                except Exception as exc:
-                    capture.messages.append(f"error de conexión: {exc.__class__.__name__}")
-                    LOGGER.warning(
-                        "Arlo: el método %s/%s falló: %s",
-                        backend,
-                        impersonate or "-",
-                        exc.__class__.__name__,
-                    )
-                    return None
-
-            strategies: List[Tuple[int, Tuple[str, str, str]]] = []
-            fallback: Optional[Tuple[int, Tuple[str, str, str]]] = None
-            probes: List[str] = []
-            count = len(CONNECTION_STRATEGIES)
-            for offset in range(count):
-                index = (preferred_strategy + offset) % count
-                strategy = CONNECTION_STRATEGIES[index]
-                if strategy[0] == "curl_cffi" and not _curl_cffi_available():
-                    probes.append(f"{STRATEGY_NAMES[index]}:no compatible con este Windows")
-                    continue
-                result = probe_strategy(strategy)
-                probes.append(f"{STRATEGY_NAMES[index]}:{result}")
-                LOGGER.info("Arlo: sondeo %s -> %s", STRATEGY_NAMES[index], result)
-                if result == "ok":
-                    strategies = [(index, strategy)]
-                    break
-                if not _probe_blocked(result) and fallback is None:
-                    fallback = (index, strategy)
-            self.last_probe = " · ".join(probes)
-            if not strategies and fallback is not None:
-                # La comprobación no pudo concluir (no fue un 403 de Arlo):
-                # se intenta iniciar sesión igualmente con ese método.
-                strategies = [fallback]
-            if not strategies:
-                self.last_diagnostic = "sondeo " + self.last_probe
-                LOGGER.warning("Arlo: ningún método pasa la protección web: %s", self.last_probe)
-                error = ArloTransientError(
-                    "La protección web de Arlo está bloqueando las conexiones de "
-                    "esta PC con todos los métodos; no se intentó iniciar sesión "
-                    f"para no alargar el bloqueo. [Diagnóstico: sondeo {self.last_probe}]"
-                )
-                error.retry_after = BLOCK_WAIT_SECONDS
-                error.blocked = True
-                pyaarlo_cfg.platform.system = original_system
-                pyaarlo_cfg.ECDH_CURVES[:] = original_curves
-                raise error
-            status(f"Arlo acepta el método {STRATEGY_NAMES[strategies[0][0]]}; iniciando sesión…")
-            attempts: List[str] = [f"sondeo {self.last_probe}"]
-            all_messages: List[str] = []
-            try:
-                for position, (index, strategy) in enumerate(strategies):
-                    if position:
-                        name = STRATEGY_NAMES[strategies[position - 1][0]]
-                        attempts.append(f"{name}:{_attempt_summary(capture.messages)}")
-                        all_messages.extend(capture.messages)
-                        status("Arlo bloqueó la conexión; probando otro método seguro…")
-                        time.sleep(4)
-                        capture.messages.clear()
-                    LOGGER.info(
-                        "Arlo: inicio de sesión con %s/%s, agente %s.",
-                        strategy[0],
-                        strategy[1] or "-",
-                        strategy[2],
-                    )
-                    self._arlo = create_arlo(strategy)
-                    if self._arlo is not None and self._arlo.is_connected:
-                        self.connection_strategy = index
-                        break
-                    if (
-                        had_saved_auth
-                        and not self._second_factor_requested
-                        and _should_renew_arlo_auth(capture.messages)
-                    ):
-                        self.stop()
-                        self._install_input_hook(ask_second_factor)
-                        if _archive_stale_arlo_auth(storage):
-                            session_renewed = True
-                            capture.messages.clear()
-                            status("Arlo pidió confirmar esta PC una vez; renovando…")
-                            self._arlo = create_arlo(strategy)
-                            if self._arlo is not None and self._arlo.is_connected:
-                                self.connection_strategy = index
-                        break
-                    # Solo se cambia de método cuando la protección web de
-                    # Arlo (Cloudflare) rechazó la conexión. Con un código,
-                    # una contraseña incorrecta o un límite 429 se detiene.
-                    if self._second_factor_requested or not _blocked_by_web_protection(
-                        capture.messages
-                    ):
-                        break
-                    self.stop()
-                    self._install_input_hook(ask_second_factor)
-            finally:
-                pyaarlo_cfg.platform.system = original_system
-                pyaarlo_cfg.ECDH_CURVES[:] = original_curves
-            if strategies and not (self._arlo and self._arlo.is_connected):
-                last_name = STRATEGY_NAMES[strategies[min(position, len(strategies) - 1)][0]]
-                attempts.append(f"{last_name}:{_attempt_summary(capture.messages)}")
-                all_messages.extend(capture.messages)
-                capture.messages[:] = all_messages
-                self.last_diagnostic = " · ".join(attempts)
-                LOGGER.warning("Arlo: diagnóstico de conexión: %s", self.last_diagnostic)
-        finally:
-            pyaarlo_logger.removeHandler(capture)
-        second_factor_requested = self._second_factor_requested
-
-        if not self._arlo or not self._arlo.is_connected:
-            self.stop()
-            message = _arlo_failure_message(
-                capture.messages, second_factor_requested, session_renewed
+            self._arlo = create_client(
+                check, username=config.usuario, password=password,
+                tfa_nickname=config.usuario, storage_dir=str(storage),
+                save_session=True, save_state=True,
+                http_backend="cloudscraper" if legacy else "curl_cffi",
+                user_agent="arlo" if legacy else "linux",
+                wait_for_initial_setup=True, library_days=0, no_media_upload=True,
+                refresh_devices_every=0, synchronous_mode=True, request_timeout=20,
             )
-            if self.last_diagnostic:
-                message += f" [Diagnóstico: {self.last_diagnostic}]"
-            detail = arlo_detail(capture.messages)
-            if detail:
-                message += f" [Arlo: {detail}]"
-            if not second_factor_requested and _is_transient_arlo_failure(
-                capture.messages
-            ):
-                error = ArloTransientError(message)
-                if _blocked_by_web_protection(capture.messages) or "429" in " ".join(
-                    capture.messages
-                ):
-                    # Reintentar enseguida mantiene el bloqueo: se espera
-                    # y el próximo intento usará otro método.
-                    error.retry_after = BLOCK_WAIT_SECONDS
-                    error.blocked = True
-                raise error
-            raise ConnectionError(message)
+        except Exception as exc:
+            LOGGER.warning("No se pudo abrir el cliente Arlo (%s).", type(exc).__name__)
+            raise ConnectionError("No se pudo iniciar el cliente Arlo. Revise la instalación.") from None
+        if check.error or not self._arlo.is_connected:
+            self.stop()
+            raise check.error or ConnectionError("Arlo no confirmó la sesión.")
         self._user = config.usuario
         try:
             self.device_id = stored_device_id(_persistent_arlo_storage(), config.usuario)
@@ -1003,12 +504,13 @@ class ArloSession:
         return changed, errors
 
     def close(self) -> None:
-        """Cierre definitivo al salir: retira el gancho de input()."""
         self.stop()
-        self._remove_input_hook()
 
     def stop(self) -> None:
         with self._stop_lock:
+            if self._verification:
+                self._verification.on_disconnect = None
+                self._verification = None
             self._cameras = []
             self._user = ""
             arlo, self._arlo = self._arlo, None
@@ -1027,5 +529,6 @@ def configure_logging() -> Path:
         handlers=[logging.FileHandler(log_path, encoding="utf-8")],
         force=True,
     )
-    logging.getLogger("pyaarlo").setLevel(logging.WARNING)
+    # PyArlo puede incluir datos de sesión en los mensajes de error del servidor.
+    logging.getLogger("pyaarlo").setLevel(logging.CRITICAL)
     return log_path

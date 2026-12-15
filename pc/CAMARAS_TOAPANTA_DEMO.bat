@@ -6,5 +6,5 @@ title Camaras Toapanta - Demostracion
 call "VERIFICAR_ENTORNO.bat"
 if errorlevel 1 exit /b 1
 
-start "" ".venv\Scripts\pythonw.exe" "seguridad_casa.py" --demo
+start "" "%VISOR_PYTHONW%" "seguridad_casa.py" --demo
 exit /b 0

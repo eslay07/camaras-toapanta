@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from PIL import Image, ImageGrab, ImageTk
 
+from .autenticacion import FACTOR_LABELS, ArloTransientError, VerificationCancelled, normalize_code
 from .configuracion import (
     AppConfig,
     ArloConfig,
@@ -31,7 +32,6 @@ from .configuracion import (
 from .servicios import (
     ArloCameraInfo,
     ArloSession,
-    ArloTransientError,
     OnvifPtzController,
     StreamSpec,
     add_url_credentials,
@@ -42,6 +42,7 @@ from . import __version__
 from . import actualizaciones
 from .presentacion import MODE_FILL, MODE_LABELS, compose, next_mode, normalize_mode
 from .puente_android import AndroidBridge
+from .enlace_pc import new_key
 from .video import AudioStatus, AudioWorker, DemoWorker, VideoStatus, VideoWorker
 
 
@@ -112,6 +113,72 @@ class SecondFactorRequest:
     result: str = ""
 
 
+class VerificationDialog(simpledialog.Dialog):
+    """Confirma el código localmente antes de enviarlo una sola vez."""
+
+    def __init__(self, parent: tk.Misc, prompt: str) -> None:
+        self.prompt = prompt
+        super().__init__(parent, "Verificación de Arlo")
+
+    def body(self, parent: tk.Frame) -> tk.Entry:
+        self.configure(bg=SURFACE)
+        parent.configure(bg=SURFACE, padx=16, pady=10)
+        tk.Label(parent, text="Código de Arlo", bg=SURFACE, fg=TEXT,
+                 font=("Segoe UI Semibold", 15)).pack(anchor="w")
+        tk.Label(parent, text=self.prompt, bg=SURFACE, fg=TEXT, wraplength=340,
+                 justify="left", font=("Segoe UI", 10)).pack(anchor="w", pady=(6, 12))
+        row = tk.Frame(parent, bg=SURFACE)
+        row.pack(fill="x")
+        self._value = tk.StringVar(master=self)
+        self._entry = tk.Entry(row, textvariable=self._value, width=13, show="*",
+                               bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat",
+                               highlightthickness=1, highlightbackground=BORDER,
+                               highlightcolor=ACCENT, justify="center", font=("Consolas", 17))
+        self._entry.pack(side="left", ipady=6)
+        self._visible = tk.BooleanVar(master=self)
+        tk.Checkbutton(row, variable=self._visible, text="Ver código",
+                       command=lambda: self._entry.configure(show="" if self._visible.get() else "*"),
+                       selectcolor=BG, bg=SURFACE, fg=TEXT, activebackground=SURFACE,
+                       activeforeground=TEXT, font=("Segoe UI", 10)).pack(side="left", padx=12)
+        self._hint = tk.Label(parent, bg=SURFACE, fg=MUTED, justify="left",
+                              font=("Segoe UI", 9), wraplength=340, height=2, anchor="w")
+        self._hint.pack(fill="x", pady=(5, 0))
+        return self._entry
+
+    def buttonbox(self) -> None:
+        row = tk.Frame(self, bg=SURFACE)
+        row.pack(fill="x", padx=21, pady=(0, 18))
+        self._confirm = tk.Button(row, text="Confirmar código", command=self.ok,
+                                  bg=ACCENT, fg=BG, padx=12, pady=6, relief="flat",
+                                  disabledforeground=MUTED, font=("Segoe UI Semibold", 10))
+        self._confirm.pack(side="right")
+        tk.Button(row, text="Cancelar", command=self.cancel, bg=SURFACE_2, fg=TEXT,
+                  padx=12, pady=6, relief="flat", font=("Segoe UI", 10)).pack(side="right", padx=8)
+        self.bind("<Return>", self.ok)
+        self.bind("<KP_Enter>", self.ok)
+        self.bind("<Escape>", self.cancel)
+        self._value.trace_add("write", self._check)
+        self._check()
+
+    def _check(self, *_args: object) -> None:
+        raw = self._value.get()
+        valid = bool(normalize_code(raw))
+        self._confirm.configure(state="normal" if valid else "disabled", bg=ACCENT if valid else SURFACE_2)
+        if valid:
+            self._hint.configure(text="Seis dígitos listos para confirmar.", fg=ACCENT)
+        elif raw:
+            self._hint.configure(text="Complete los seis dígitos del mismo mensaje. Aún no se envió.", fg=WARNING)
+        else:
+            self._hint.configure(text="Puede pegar el código con espacios o guiones.", fg=MUTED)
+
+    def validate(self) -> bool:
+        return bool(normalize_code(self._value.get()))
+
+    def apply(self) -> None:
+        self.result = normalize_code(self._value.get())
+        self._value.set("")
+
+
 class SetupDialog(tk.Toplevel):
     def __init__(
         self,
@@ -133,7 +200,7 @@ class SetupDialog(tk.Toplevel):
             "arlo_password": tk.StringVar(
                 value=secrets.get("arlo", config.arlo.usuario)
             ),
-            "tfa": tk.StringVar(value=config.arlo.segundo_factor),
+            "tfa": tk.StringVar(value=FACTOR_LABELS.get(config.arlo.segundo_factor, FACTOR_LABELS["email"])),
             "generic_name": tk.StringVar(value=config.generica.nombre),
             "generic_url": tk.StringVar(
                 value=config.generica.url
@@ -153,6 +220,8 @@ class SetupDialog(tk.Toplevel):
         self.update_idletasks()
         x = parent.winfo_rootx() + max(20, (parent.winfo_width() - self.winfo_width()) // 2)
         y = parent.winfo_rooty() + max(20, (parent.winfo_height() - self.winfo_height()) // 2)
+        x = max(0, min(x, self.winfo_screenwidth() - self.winfo_width() - 14))
+        y = max(0, min(y, self.winfo_screenheight() - self.winfo_height() - 70))
         self.geometry(f"+{x}+{y}")
         self.grab_set()
         self._entries["arlo_user"].focus_set()
@@ -212,13 +281,14 @@ class SetupDialog(tk.Toplevel):
         ).grid(row=row, column=0, columnspan=2, sticky="ew", padx=18, pady=(16, 4))
 
     def _build(self) -> None:
+        compact = self.winfo_screenwidth() < 900 or self.winfo_screenheight() < 680
         card = tk.Frame(
             self,
             bg=SURFACE,
             highlightthickness=1,
             highlightbackground=BORDER,
         )
-        card.pack(padx=18, pady=18, fill="both", expand=True)
+        card.pack(padx=10 if compact else 18, pady=8 if compact else 18, fill="both", expand=True)
         card.grid_columnconfigure(0, weight=1)
 
         tk.Label(
@@ -240,13 +310,13 @@ class SetupDialog(tk.Toplevel):
             font=("Segoe UI", 9),
             anchor="w",
             justify="left",
-            wraplength=790,
+            wraplength=670 if compact else 790,
         ).grid(row=1, column=0, sticky="ew", padx=18, pady=(3, 8))
 
         columns = tk.Frame(card, bg=SURFACE)
         columns.grid(row=2, column=0, sticky="nsew", padx=9)
-        columns.grid_columnconfigure(0, weight=1, uniform="setup", minsize=390)
-        columns.grid_columnconfigure(1, weight=1, uniform="setup", minsize=390)
+        columns.grid_columnconfigure(0, weight=1, uniform="setup", minsize=345 if compact else 390)
+        columns.grid_columnconfigure(1, weight=1, uniform="setup", minsize=345 if compact else 390)
         left = tk.Frame(columns, bg=SURFACE)
         right = tk.Frame(columns, bg=SURFACE)
         left.grid(row=0, column=0, sticky="nsew", padx=9)
@@ -293,7 +363,7 @@ class SetupDialog(tk.Toplevel):
                 highlightcolor=ACCENT,
                 font=("Segoe UI", 10),
             )
-            widget.grid(row=row, column=0, sticky="ew", ipady=7)
+            widget.grid(row=row, column=0, sticky="ew", ipady=3 if compact else 7)
             return widget
 
         self._entries = {}
@@ -302,11 +372,11 @@ class SetupDialog(tk.Toplevel):
         self._entries["arlo_user"] = entry(left, "arlo_user", 2)
         label(left, "Contraseña de Arlo", 3)
         self._entries["arlo_password"] = entry(left, "arlo_password", 4, show="●")
-        label(left, "El código de verificación llega por", 5)
+        label(left, "Verificar esta PC con Arlo", 5)
         tfa = ttk.Combobox(
             left,
             textvariable=self._vars["tfa"],
-            values=("email", "sms"),
+            values=tuple(FACTOR_LABELS.values()),
             state="readonly",
             width=15,
             font=("Segoe UI", 10),
@@ -314,7 +384,7 @@ class SetupDialog(tk.Toplevel):
         tfa.grid(row=6, column=0, sticky="ew", ipady=4)
         tk.Label(
             left,
-            text="La app pedirá el código en una ventana segura.",
+            text="Elija un método activo en su cuenta Arlo.",
             bg=SURFACE,
             fg=MUTED,
             font=("Segoe UI", 9),
@@ -457,7 +527,9 @@ class SetupDialog(tk.Toplevel):
             self._previous_config,
             arlo=ArloConfig(
                 usuario=arlo_user,
-                segundo_factor=str(self._vars["tfa"].get()).lower(),
+                segundo_factor=next(
+                    key for key, label in FACTOR_LABELS.items() if label == self._vars["tfa"].get()
+                ),
                 nombres_camaras=self._previous_config.arlo.nombres_camaras,
             ),
             generica=GenericaConfig(
@@ -471,11 +543,23 @@ class SetupDialog(tk.Toplevel):
         )
 
         old = self._previous_config
+        if old.arlo.usuario != arlo_user:
+            config.compartir_arlo_pc = False
+            config.arlo_device_id = ""
+            config.arlo.nombres_camaras = []
         if save_passwords:
-            if arlo_user and arlo_password:
-                self._secrets.set("arlo", arlo_user, arlo_password)
-            if clean_url and generic_password:
-                self._secrets.set("generica", clean_url, generic_password)
+            failed = []
+            if arlo_user and arlo_password and not self._secrets.set("arlo", arlo_user, arlo_password):
+                failed.append("Arlo")
+            if clean_url and generic_password and not self._secrets.set("generica", clean_url, generic_password):
+                failed.append("la cámara genérica")
+            if failed:
+                messagebox.showwarning(
+                    "Guardar contraseñas",
+                    "Windows no pudo recordar la contraseña de " + " y ".join(failed)
+                    + ". Se usará durante esta sesión.",
+                    parent=self,
+                )
         else:
             self._secrets.delete("arlo", old.arlo.usuario)
             self._secrets.delete("arlo", arlo_user)
@@ -541,10 +625,9 @@ class CameraPanel(tk.Frame):
             font=("Segoe UI", 8),
             anchor="w",
         )
-        self._detail.pack(side="left", padx=(10, 0))
         self._fullscreen_button = tk.Button(
             self._header,
-            text="⛶",
+            text="↗",
             command=fullscreen_action,
             bg=SURFACE_2,
             fg=TEXT,
@@ -565,6 +648,7 @@ class CameraPanel(tk.Frame):
             anchor="e",
         )
         self._status.pack(side="right", padx=(8, 4))
+        self._detail.pack(side="left", padx=(10, 0))
 
         self._display = tk.Label(
             self,
@@ -696,6 +780,13 @@ class SecurityApp:
                 ("privacy_request", bool(enabled))
             ),
         )
+        self._shared_keys: set[str] = set()
+        self._bridge_address = ""
+        if self.config.compartir_arlo_pc and not self.demo:
+            try:
+                self.android_bridge.shared.configure(self.secrets.get("enlace-pc", "principal"))
+            except ValueError:
+                LOGGER.warning("Se requiere una clave de enlace local nueva.")
         self._ptz_queue: queue.Queue[tuple[str, tuple[float, ...]] | None] = queue.Queue()
         self._last_video_status: dict[str, tuple[str, str]] = {}
         self._closing = threading.Event()
@@ -735,11 +826,11 @@ class SecurityApp:
         self.root.configure(bg=BG)
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
-        width = min(1360, max(960, int(screen_width * 0.92)))
-        height = min(850, max(600, int(screen_height * 0.86)))
+        width = min(1360, screen_width - 24, max(960, int(screen_width * 0.92)))
+        height = min(850, screen_height - 85, max(600, int(screen_height * 0.86)))
         x = max(0, (screen_width - width) // 2)
-        y = max(0, (screen_height - height) // 2)
-        self.root.minsize(900, 580)
+        y = max(0, (screen_height - height - 60) // 2)
+        self.root.minsize(min(width, 900), min(height, 580))
         self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.bind("<F11>", lambda _event: self.toggle_fullscreen())
@@ -748,7 +839,7 @@ class SecurityApp:
         self.root.bind("<KeyPress-A>", self._cycle_from_key)
 
         self._build_ui()
-        bridge_address = self.android_bridge.start()
+        bridge_address = self._bridge_address = self.android_bridge.start()
         self._android_status_label.configure(
             text=(
                 f"ANDROID {bridge_address} · CÓDIGO {self.config.android_codigo}"
@@ -782,7 +873,7 @@ class SecurityApp:
                 self._connect_after_update_check = True
                 self.root.after(15000, self._startup_connect)
             else:
-                self.root.after(250, self.connect)
+                self.root.after(250, self._connect_at_open)
         else:
             self.root.after(350, self.open_settings)
 
@@ -809,24 +900,25 @@ class SecurityApp:
             self.root.after(1800, lambda: self._capture(screenshot_path))
 
     def _build_ui(self) -> None:
+        narrow = self.root.winfo_screenwidth() < 940
         self._top = tk.Frame(self.root, bg=BG, height=72)
         self._top.pack(fill="x", padx=18, pady=(14, 10))
         self._top.pack_propagate(False)
 
         mark = tk.Canvas(self._top, width=42, height=42, bg=BG, highlightthickness=0)
-        mark.pack(side="left", padx=(2, 10), pady=12)
+        if not narrow:
+            mark.pack(side="left", padx=(2, 10), pady=12)
         mark.create_oval(3, 3, 39, 39, fill=ACCENT, outline="")
         mark.create_oval(13, 13, 29, 29, fill=BG, outline="")
         mark.create_oval(18, 18, 24, 24, fill=ACCENT, outline="")
 
         title_box = tk.Frame(self._top, bg=BG)
-        title_box.pack(side="left", pady=7)
         tk.Label(
             title_box,
-            text="CÁMARAS TOAPANTA · MODO LIGERO",
+            text="CÁMARAS TOAPANTA",
             bg=BG,
             fg=TEXT,
-            font=("Segoe UI Semibold", 16),
+            font=("Segoe UI Semibold", 12 if narrow else 16),
             anchor="w",
         ).pack(anchor="w")
         self._global_status = tk.Label(
@@ -837,7 +929,9 @@ class SecurityApp:
             font=("Segoe UI", 9),
             anchor="w",
         )
-        self._global_status.pack(anchor="w")
+        self._global_status.pack(anchor="w", fill="x")
+        self._global_status.configure(justify="left")
+        title_box.bind("<Configure>", lambda ev: self._global_status.configure(wraplength=max(120, ev.width - 6)))
 
         self._clock_label = tk.Label(
             self._top,
@@ -849,7 +943,7 @@ class SecurityApp:
         self._clock_label.pack(side="right", padx=(18, 4))
         tk.Button(
             self._top,
-            text="Pantalla completa",
+            text="F11" if narrow else "Pantalla completa",
             command=self.toggle_fullscreen,
             bg=SURFACE_2,
             fg=TEXT,
@@ -905,6 +999,8 @@ class SecurityApp:
             pady=7,
         ).pack(side="right", padx=5)
 
+        # Reservar espacio para Reconectar incluso en pantallas de 1024 × 768.
+        title_box.pack(side="left", fill="both", expand=True, pady=2)
         self._toolbar = tk.Frame(
             self.root,
             bg=SURFACE,
@@ -945,7 +1041,7 @@ class SecurityApp:
             textvariable=self._primary_var,
             values=tuple(self.camera_labels.values()),
             state="readonly",
-            width=20,
+            width=17 if narrow else 20,
             font=("Segoe UI", 9),
         )
         self._primary_combo.pack(side="left", pady=9)
@@ -963,15 +1059,19 @@ class SecurityApp:
             textvariable=self._secondary_var,
             values=tuple(self.camera_labels.values()),
             state="readonly",
-            width=20,
+            width=17 if narrow else 20,
             font=("Segoe UI", 9),
         )
         self._secondary_combo.pack(side="left", pady=9)
         self._secondary_combo.bind("<<ComboboxSelected>>", self._on_camera_selection)
 
+        extra_controls = view_controls
+        if self.root.winfo_screenwidth() < 1300:
+            extra_controls = tk.Frame(self._toolbar, bg=SURFACE)
+            extra_controls.pack(fill="x", pady=(0, 4))
         self._audio_check = tk.Checkbutton(
-            view_controls,
-            text="🔊 Audio principal",
+            extra_controls,
+            text="Audio principal",
             variable=self._audio_var,
             command=self._on_audio_toggle,
             bg=SURFACE,
@@ -983,7 +1083,7 @@ class SecurityApp:
         )
         self._audio_check.pack(side="left", padx=(12, 4))
         self._audio_status_label = tk.Label(
-            view_controls,
+            extra_controls,
             text="APAGADO",
             bg=SURFACE,
             fg=MUTED,
@@ -992,7 +1092,7 @@ class SecurityApp:
         self._audio_status_label.pack(side="left", padx=(0, 10))
 
         self._fit_button = tk.Button(
-            view_controls,
+            extra_controls,
             text="",
             command=self.cycle_fit_mode,
             bg=SURFACE_2,
@@ -1009,7 +1109,7 @@ class SecurityApp:
         self._update_fit_button()
 
         self._update_button = tk.Button(
-            view_controls,
+            extra_controls,
             text="Buscar actualización",
             command=lambda: self.check_updates(manual=True),
             bg=SURFACE_2,
@@ -1028,7 +1128,7 @@ class SecurityApp:
         ptz.pack(fill="x", padx=10, pady=(0, 7))
         tk.Label(
             ptz,
-            text="Mover genérica",
+            text="Mover" if narrow else "Mover genérica",
             bg=SURFACE,
             fg=MUTED,
             font=("Segoe UI", 9),
@@ -1048,7 +1148,7 @@ class SecurityApp:
                 relief="flat",
                 cursor="hand2",
                 font=("Segoe UI Semibold", 10),
-                width=3,
+                width=2 if narrow else 3,
                 pady=2,
                 state="disabled",
             )
@@ -1088,7 +1188,15 @@ class SecurityApp:
             fg=WARNING,
             font=("Segoe UI Semibold", 8),
         )
-        self._android_status_label.pack(side="right", padx=(14, 2))
+        if not self.demo:
+            self._share_button = tk.Button(
+                ptz, text="Otra PC", command=self._share_pc, relief="flat",
+                bg=SURFACE_2, activebackground=BORDER, cursor="hand2",
+                fg=ACCENT if self.android_bridge.shared.enabled else TEXT,
+                font=("Segoe UI Semibold", 9), padx=8,
+            )
+            self._share_button.pack(side="right", padx=4)
+        self._android_status_label.pack(side="right", padx=(8, 2))
 
         self._content = tk.Frame(self.root, bg=BG)
         self._content.pack(fill="both", expand=True, padx=18, pady=(0, 18))
@@ -1353,6 +1461,54 @@ class SecurityApp:
             )
             self._secondary_combo.configure(state="readonly")
 
+    def _share_pc(self) -> None:
+        if not self._bridge_address:
+            messagebox.showerror("Otra PC", "El puerto local del visor no está disponible.", parent=self.root)
+            return
+        if not self.config.arlo.usuario:
+            messagebox.showinfo("Otra PC", "Configure Arlo en esta PC primero.", parent=self.root)
+            return
+        share = self.android_bridge.shared
+        window = tk.Toplevel(self.root)
+        window.title("Ver Arlo en otra PC")
+        window.transient(self.root)
+        window.configure(bg=BG, padx=22, pady=18)
+        window.resizable(False, False)
+        window.grab_set()
+        tk.Label(window, text="Compartir solo video de Arlo", bg=BG, fg=TEXT,
+                 font=("Segoe UI Semibold", 14)).pack(anchor="w")
+        tk.Label(window, bg=BG, fg=MUTED, justify="left", wraplength=440,
+                 text="Deje abierto este visor. En otra PC de la misma red abra SEGUNDA_PC.bat "
+                      "e ingrese la dirección y la clave local. Quien tenga la clave podrá ver "
+                      "ambas cámaras mientras esté activo el enlace.").pack(anchor="w", pady=10)
+        code = tk.StringVar(value=self.secrets.get("enlace-pc", "principal") if share.enabled else "")
+        tk.Label(window, text=f"Dirección   {self._bridge_address}", bg=BG, fg=ACCENT,
+                 font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        ttk.Entry(window, textvariable=code, state="readonly", width=44,
+                  font=("Consolas", 12)).pack(anchor="w", pady=10)
+        actions = tk.Frame(window, bg=BG)
+        actions.pack(fill="x")
+        def toggle() -> None:
+            if share.enabled:
+                share.configure("")
+                self.secrets.delete("enlace-pc", "principal")
+                code.set("")
+            else:
+                key = new_key()
+                if not self.secrets.set("enlace-pc", "principal", key):
+                    messagebox.showerror("Otra PC", "Windows no pudo guardar la clave local.", parent=window)
+                    return
+                share.configure(key)
+                code.set(key)
+            self.config.compartir_arlo_pc = share.enabled
+            save_config(self.config)
+            self._share_button.configure(fg=ACCENT if share.enabled else TEXT)
+            switch.configure(text="Desactivar y revocar" if share.enabled else "Activar enlace")
+        switch = ttk.Button(actions, command=toggle,
+                            text="Desactivar y revocar" if share.enabled else "Activar enlace")
+        switch.pack(side="left")
+        ttk.Button(actions, text="Cerrar", command=window.destroy).pack(side="right")
+
     def open_settings(self) -> None:
         if self.demo:
             messagebox.showinfo(
@@ -1360,6 +1516,9 @@ class SecurityApp:
                 "Cierre la demostración y abra CAMARAS_TOAPANTA.bat para configurar cámaras.",
                 parent=self.root,
             )
+            return
+        if self._connecting:
+            self._set_global("Espere a que se complete la conexión en curso.", WARNING)
             return
         dialog = SetupDialog(self.root, self.config, self.secrets)
         self.root.wait_window(dialog)
@@ -1370,6 +1529,13 @@ class SecurityApp:
             or self._arlo_password != dialog.result.arlo_password
             or self.config.arlo.segundo_factor != dialog.result.config.arlo.segundo_factor
         )
+        if self.config.arlo.usuario != dialog.result.config.arlo.usuario:
+            # La autorización de la otra PC corresponde solo a la cuenta anterior.
+            self.android_bridge.shared.configure("")
+            self.secrets.delete("enlace-pc", "principal")
+            dialog.result.config.compartir_arlo_pc = False
+            self._share_button.configure(fg=TEXT)
+            save_config(dialog.result.config)
         self.config = dialog.result.config
         self._arlo_password = dialog.result.arlo_password
         self._generic_password = dialog.result.generic_password
@@ -1409,7 +1575,10 @@ class SecurityApp:
                 self._generic_password = value
         return True
 
-    def connect(self, force_login: bool = False) -> None:
+    def _connect_at_open(self) -> None:
+        self.connect(automatic=bool(self.config.arlo_device_id))
+
+    def connect(self, force_login: bool = False, automatic: bool = False) -> None:
         if self.demo:
             self.start_demo()
             return
@@ -1463,33 +1632,32 @@ class SecurityApp:
         self._sync_visible_workers()
         self._sync_audio()
 
+        self._begin_arlo(automatic=automatic)
+
+    def _begin_arlo(self, automatic: bool = False) -> None:
         pause = self.config.arlo_bloqueo_hasta - time.time()
         if self.config.arlo.usuario and pause > 0:
-            until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M")
+            until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M:%S")
             for key in ("arlo1", "arlo2"):
                 self.panels[key].set_status("waiting", "En pausa")
                 self.panels[key].clear(
                     f"Arlo en pausa hasta las {until}\n\n{self.config.arlo_ultimo_error}"
                 )
             self._connecting = False
-            detail = ""
-            match = re.search(r"\[Diagnóstico: ([^\]]+)\]", self.config.arlo_ultimo_error)
-            if match:
-                detail = f" · Diagnóstico: {match.group(1)}"
-            self._set_global(
-                f"Arlo en pausa hasta las {until} (evita alargar el bloqueo){detail}",
-                WARNING,
-            )
+            self._set_global(f"Arlo en pausa hasta las {until}", WARNING)
             self._schedule_arlo_retry(int(pause) + 5)
             self._sync_audio()
         elif self.config.arlo.usuario:
             thread = threading.Thread(
                 target=self._connect_arlo,
+                args=(automatic,),
                 name="Conexion-Arlo",
                 daemon=True,
             )
             thread.start()
         else:
+            if self.arlo.connected:
+                threading.Thread(target=self.arlo.stop, name="Cerrar-Arlo", daemon=True).start()
             self.panels["arlo1"].clear("Falta configurar Arlo")
             self.panels["arlo2"].clear("Falta configurar Arlo")
             self.panels["arlo1"].set_status("off", "Sin configurar")
@@ -1498,13 +1666,12 @@ class SecurityApp:
             self._set_global("Cámara genérica iniciada", ACCENT)
             self._sync_audio()
 
-    def _connect_arlo(self) -> None:
+    def _connect_arlo(self, automatic: bool = False) -> None:
         try:
             if not self._force_arlo_login and self.arlo.connected_as(
                 self.config.arlo.usuario
             ):
-                # "Reconectar" reutiliza la sesión viva: no hay un nuevo inicio
-                # de sesión y, por tanto, Arlo nunca pide otro código.
+                # Reconectar vuelve a abrir los videos usando la sesión activa.
                 infos = self.arlo.camera_infos()
             else:
                 infos = self.arlo.connect(
@@ -1514,16 +1681,24 @@ class SecurityApp:
                     lambda message: self.events.put(("global", (message, WARNING))),
                     device_id=self.config.arlo_device_id,
                     preferred_strategy=self.config.arlo_metodo,
+                    on_disconnect=self._report_arlo_error,
+                    allow_login=not automatic,
+                    renew_trusted=self.config.guardar_claves,
                 )
             specs = self.arlo.build_streams(self.config.arlo.nombres_camaras)
             self.events.put(("arlo_ready", (infos, specs)))
         except Exception as exc:
-            message = self._safe_error(exc)
-            transient = isinstance(exc, ArloTransientError)
-            retry_after = int(getattr(exc, "retry_after", 0) or 0)
-            if getattr(exc, "blocked", False):
-                self.events.put(("arlo_blocked", (retry_after, message)))
-            self.events.put(("arlo_error", (message, transient, retry_after)))
+            self._report_arlo_error(exc)
+
+    def _report_arlo_error(self, exc: Exception) -> None:
+        if self._closing.is_set():
+            return
+        message = self._safe_error(exc)
+        transient = isinstance(exc, ArloTransientError)
+        retry_after = int(getattr(exc, "retry_after", 0) or 0)
+        if getattr(exc, "blocked", False):
+            self.events.put(("arlo_blocked", (retry_after, message)))
+        self.events.put(("arlo_error", (message, transient, retry_after, isinstance(exc, VerificationCancelled))))
 
     @staticmethod
     def _safe_error(exc: Exception) -> str:
@@ -1564,7 +1739,7 @@ class SecurityApp:
                 panel.clear("Privacidad activada")
                 panel.set_status("off", "DETENIDA")
             return
-        visible = set(self._visible_keys())
+        visible = set(self._visible_keys()) | self._shared_keys
         for key in tuple(self.workers):
             if key not in visible:
                 worker = self.workers.pop(key)
@@ -1722,8 +1897,15 @@ class SecurityApp:
         if event_type == "video_status":
             status: VideoStatus = payload
             panel = self.panels.get(status.key)
-            if panel:
-                panel.set_status(status.level, status.message)
+            if panel and status.key in self.workers and status.level != "off":
+                if status.level == "error":
+                    spec = self.stream_specs.get(status.key)
+                    unavailable = bool(spec and getattr(spec.source_factory, "unavailable", False))
+                    self.android_bridge.shared.clear(status.key, unavailable=unavailable)
+                    panel.set_status("error", "Sin video")
+                    panel.clear(status.message)
+                else:
+                    panel.set_status(status.level, status.message)
         elif event_type == "audio_status":
             status: AudioStatus = payload
             current = self.audio_worker
@@ -1772,15 +1954,10 @@ class SecurityApp:
                 self._sync_audio()
         elif event_type == "second_factor":
             request: SecondFactorRequest = payload
-            sent_at = datetime.now().strftime("%H:%M")
-            code = simpledialog.askstring(
-                "Verificación de Arlo",
-                f"{request.prompt}\n\nEscriba el código del correo/SMS de Arlo "
-                f"enviado a las {sent_at} (use solo el más reciente):",
-                parent=self.root,
-            )
-            request.result = (code or "").strip()
-            request.event.set()
+            try:
+                request.result = VerificationDialog(self.root, request.prompt).result or ""
+            finally:
+                request.event.set()
         elif event_type == "update_result":
             manual, info, error = payload
             self._handle_update_result(manual, info, error)
@@ -1807,12 +1984,9 @@ class SecurityApp:
             infos, specs = payload
             self._handle_arlo_ready(infos, specs)
         elif event_type == "arlo_blocked":
-            # La pausa se guarda: cerrar y abrir el visor no vuelve a insistir
-            # ante Arlo (eso alargaría el bloqueo). El próximo intento usará
-            # otro método de conexión.
+            # La pausa se guarda incluso si se cierra y vuelve a abrir el visor.
             wait_seconds, blocked_message = payload
-            # Bloqueos seguidos: 30 min, 2 h, 6 h. Insistir antes solo alarga
-            # el límite de Arlo sobre esta PC.
+            # Pausas locales de 30 min, 2 h y 6 h. El servidor decide cuándo permite acceder.
             self.config.arlo_bloqueos_seguidos = min(
                 self.config.arlo_bloqueos_seguidos + 1, 9
             )
@@ -1822,15 +1996,31 @@ class SecurityApp:
             self.config.arlo_ultimo_error = str(blocked_message)[:400]
             save_config(self.config)
         elif event_type == "arlo_error":
-            message, transient, retry_after = payload
+            message, transient, retry_after, cancelled = payload
             self._connecting = False
+            pause = int(self.config.arlo_bloqueo_hasta - time.time())
+            if pause > 0:
+                until = datetime.fromtimestamp(self.config.arlo_bloqueo_hasta).strftime("%H:%M:%S")
+                message = f"Pausa local hasta las {until}. {message}"
+                if "403" in message:
+                    message += "\n\nSi otra PC ya muestra Arlo, use SEGUNDA_PC.bat en esta red."
+            if self.audio_worker and self.audio_worker.key.startswith("arlo"):
+                self._stop_audio()
+            self.android_bridge.shared.clear()
             for key in ("arlo1", "arlo2"):
-                self.panels[key].set_status("error", "Error de Arlo")
-                self.panels[key].clear(f"No fue posible conectar con Arlo\n\n{message}")
+                worker = self.workers.pop(key, None)
+                if worker:
+                    worker.request_stop()
+                self.stream_specs.pop(key, None)
+                state = "En pausa" if transient or cancelled else "Error de Arlo"
+                self.panels[key].set_status("waiting" if transient or cancelled else "error", state)
+                self.panels[key].clear(message)
+            if cancelled:
+                self._set_global(message, WARNING)
+                return
             if transient:
                 # Corte de red o límite temporal: se reintenta solo, sin
                 # ventanas emergentes y sin pedir un código nuevo.
-                pause = int(self.config.arlo_bloqueo_hasta - time.time())
                 delay = self._schedule_arlo_retry(max(retry_after, pause + 5))
                 self._set_global(
                     f"Arlo: {message} · reintento automático en "
@@ -1868,7 +2058,7 @@ class SecurityApp:
         if not self._connect_after_update_check or self._closing.is_set():
             return
         self._connect_after_update_check = False
-        self.connect()
+        self._connect_at_open()
 
     def _handle_update_result(
         self,
@@ -1990,8 +2180,10 @@ class SecurityApp:
 
     def _retry_arlo(self) -> None:
         self._arlo_retry_job = None
-        if not self._closing.is_set() and not self._privacy_active:
-            self.connect()
+        if not self._closing.is_set() and not self._privacy_active and not self._connecting:
+            self._connecting = True
+            self._force_arlo_login = False
+            self._begin_arlo(automatic=True)
 
     def _poll(self) -> None:
         if self._closing.is_set():
@@ -2003,23 +2195,32 @@ class SecurityApp:
         except queue.Empty:
             pass
 
+        shared = self.android_bridge.shared
+        requested = shared.requested()
+        if self._shared_keys != requested:
+            self._shared_keys = requested
+            self._sync_visible_workers()
+        visible = self._visible_keys()
         for key, worker in list(self.workers.items()):
             frame = worker.frames.get()
-            if frame is not None and key in self.panels:
-                self.panels[key].set_frame(frame)
+            if frame is not None and not self._privacy_active:
+                if shared.enabled and key.startswith("arlo"):
+                    shared.publish(key, frame)
+                if key in visible and key in self.panels:
+                    self.panels[key].set_frame(frame)
         self.root.after(100, self._poll)
 
     def _clock(self) -> None:
         if self._closing.is_set():
             return
         self._clock_label.configure(
-            text=datetime.now().strftime("%H:%M:%S  ·  %d %b %Y").upper()
+            text=datetime.now().strftime("%H:%M:%S" if self.root.winfo_width() < 1160 else "%H:%M:%S  ·  %d %b %Y").upper()
         )
         self.root.after(1000, self._clock)
 
     def _set_global(self, message: str, color: str = MUTED) -> None:
         self._global_status.configure(
-            text=f"Hecho por {AUTHOR} · {message}",
+            text=message,
             fg=color,
         )
 
@@ -2052,6 +2253,7 @@ class SecurityApp:
         self._sync_audio()
 
     def _stop_workers(self, wait: bool = False) -> None:
+        self.android_bridge.shared.clear()
         workers = list(self.workers.values())
         self.workers.clear()
         for worker in workers:

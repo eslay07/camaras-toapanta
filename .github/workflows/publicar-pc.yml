@@ -32,17 +32,26 @@ jobs:
 
   probar-windows:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        python: ["3.8.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
+      - name: Seleccionar el Python de la prueba
+        working-directory: pc
+        run: python -m venv --without-pip .venv
       - name: Instalar el visor desde cero
         working-directory: pc
         run: cmd /d /c INSTALAR_UNA_VEZ.bat /silencioso
       - name: Probar el visor
         working-directory: pc
         run: .venv/Scripts/python.exe seguridad_casa.py --autoprueba
+      - name: Comprobar verificación, video y enlace local sin cuenta real
+        working-directory: pc
+        run: .venv/Scripts/python.exe -m unittest discover -s ../tests
 
   publicar:
     needs: [verificar, probar-windows]

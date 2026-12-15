@@ -2,9 +2,7 @@
 
 Aplicación hecha por **Jimmy Toapanta**.
 
-Fecha: 29 de julio de 2026  
-Red revisada: `192.0.2.10/24`  
-Equipo del visor: `192.0.2.10`
+Ejemplo con equipos probados en julio de 2026. Todas las direcciones son ficticias. Use la dirección real de la PC principal que se muestra en **Otra PC** y la IP de su cámara genérica indicada en su aplicación o router.
 
 ## Resultado confirmado
 
@@ -12,7 +10,6 @@ La estación central Arlo es:
 
 ```text
 IP:      192.0.2.10
-MAC:     9C-3D-CF-72-B5-B3
 Marca:   Netgear
 Servicio: TCP 554, RTSP con cifrado
 ```
@@ -30,7 +27,6 @@ La cámara genérica quedó identificada en:
 
 ```text
 IP:       192.0.2.10
-MAC:      10-E9-06-D9-E3-6E
 Servicio: RTSP en TCP 554
 Servidor: "macro-video rtsp server"
 ONVIF:    TCP 8899, fabricante "macro-video-soft"
@@ -58,21 +54,12 @@ Como el video está abierto a cualquier equipo de la red doméstica, se recomien
 activar autenticación RTSP desde la aplicación original si ofrece esa opción y
 mantener la red Wi-Fi protegida.
 
-## Prueba de video Arlo
+## Video Arlo
 
-El 29 de julio de 2026 la cuenta Arlo detectó dos cámaras `VMC4030`:
+La estación base conecta las cámaras con el servicio de Arlo. La dirección
+que solicita `SEGUNDA_PC.bat` corresponde al visor de la PC principal.
+La cámara genérica utiliza su propia dirección RTSP.
 
-- **Entrada Perchas**: video confirmado a `1280 × 720`.
-- **Puerta Principal**: video confirmado después de liberar una sesión Arlo
-  duplicada.
-
-La visualización correcta en el celular y la transmisión obtenida por el visor
-descartan una batería agotada o una desconexión de la base. El problema era una
-copia antigua bloqueada del programa y la reutilización de una URL RTSPS
-temporal. Cámaras Toapanta 1.2.1 impide dobles instancias y renueva el stream.
-
-## Alcance y seguridad
-
-El reconocimiento fue de presencia, fabricante y puertos estándar. No intentó
-contraseñas, no explotó servicios y no modificó router, cámaras ni estación
-Arlo.
+Una sesión de Arlo válida permite consultar las cámaras de la cuenta. Una
+cámara individual puede seguir sin video. Compruebe que el dispositivo
+correspondiente esté disponible en Arlo Secure.

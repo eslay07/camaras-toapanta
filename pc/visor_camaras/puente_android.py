@@ -11,6 +11,7 @@ from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
 from .servicios import StreamSpec
+from .enlace_pc import PATH as PC_PATH, SharedView, local_address
 
 
 LOGGER = logging.getLogger(__name__)
@@ -40,9 +41,12 @@ class AndroidBridge:
         port: int = 8765,
         privacy: bool = False,
         privacy_callback: Callable[[bool], None] | None = None,
+        bind_address: str = "0.0.0.0",
     ) -> None:
+        self.shared = SharedView()
         self._specs_provider = specs_provider
         self._code = code
+        self._bind_address = bind_address
         self._port = port
         self._privacy = privacy
         self._privacy_callback = privacy_callback
@@ -81,6 +85,8 @@ class AndroidBridge:
     def set_privacy(self, enabled: bool) -> None:
         with self._privacy_lock:
             self._privacy = bool(enabled)
+            if enabled:
+                self.shared.clear()
 
     def start(self) -> str:
         bridge = self
@@ -150,8 +156,33 @@ class AndroidBridge:
                     invalidate()
                 return spec, spec.source_factory()
 
+            def _pc_frame(self) -> None:
+                address = self.client_address[0]
+                # Un vínculo antiguo no debe bloquear el acceso de Android en la misma IP.
+                peer = "pc:" + address
+                if not bridge.shared.enabled or not local_address(address) or bridge._is_locked(peer):
+                    self._json(403, {})
+                    return
+                packet = bridge.shared.response(self.headers.get("X-Visor-PC", ""), bridge.privacy)
+                if packet is None:
+                    bridge._register_failure(peer)
+                    self._json(403, {})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(packet)))
+                self.end_headers()
+                try:
+                    self.wfile.write(packet)
+                except OSError:
+                    pass
+
             def do_GET(self) -> None:
                 parsed = urlsplit(self.path)
+                if parsed.path == PC_PATH:
+                    self._pc_frame()
+                    return
                 if not self._authorized(parsed):
                     self._json(403, {"error": "Código Android incorrecto"})
                     return
@@ -297,26 +328,33 @@ class AndroidBridge:
                 )
 
         try:
-            self._server = ThreadingHTTPServer(("0.0.0.0", self._port), Handler)
+            self._server = ThreadingHTTPServer((self._bind_address, self._port), Handler)
             self._server.daemon_threads = True
         except OSError:
             LOGGER.warning("No se pudo iniciar el puente Android.", exc_info=True)
             self._server = None
             return ""
 
+        self._port = self._server.server_address[1]
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="Puente-Android",
             daemon=True,
         )
         self._thread.start()
-        return f"{local_ip()}:{self._port}"
+        address = local_ip() if self._bind_address == "0.0.0.0" else self._bind_address
+        return f"{address}:{self._port}"
 
     def stop(self) -> None:
+        self.shared.configure("")
         server, self._server = self._server, None
         if server is not None:
+            def finish() -> None:
+                server.shutdown()
+                server.server_close()
+
             threading.Thread(
-                target=server.shutdown,
+                target=finish,
                 name="Cerrar-Puente-Android",
                 daemon=True,
             ).start()

@@ -64,6 +64,88 @@ class LatestFrame:
             return None
 
 
+class SecureVideoCapture:
+    """Lee RTSPS con el FFmpeg del visor, sin bloquear las aperturas de OpenCV."""
+
+    def __init__(self, source: str, stop: threading.Event) -> None:
+        self._stop = stop
+        self._closed = threading.Event()
+        self._expired = False
+        self._deadline = time.monotonic() + 25
+        command = [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-threads", "1",
+        ]
+        if source.lower().startswith(("rtsps://", "rtsp://")):
+            command.extend(["-rtsp_transport", "tcp"])
+        # PPM delimita cada imagen, incluso si la cámara cambia de resolución.
+        command.extend([
+            "-i", source, "-an", "-sn", "-dn", "-threads", "1",
+            "-vf", f"fps={DISPLAY_FPS},scale='min({MAX_FRAME_EDGE},iw)':-2:flags=fast_bilinear",
+            "-c:v", "ppm", "-f", "image2pipe", "pipe:1",
+        ])
+        self._process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        threading.Thread(target=self._watch, name="Espera-RTSPS", daemon=True).start()
+
+    def _watch(self) -> None:
+        # En versiones antiguas de FFmpeg un read() de la tubería puede no volver.
+        while not self._closed.wait(0.25):
+            if self._stop.is_set() or time.monotonic() > self._deadline:
+                self._expired = not self._stop.is_set()
+                self.interrupt()
+                break
+
+    def interrupt(self) -> None:
+        if self._process.poll() is None:
+            try:
+                self._process.terminate()
+            except OSError:
+                pass
+
+    def isOpened(self) -> bool:
+        return self._process.stdout is not None and self._process.poll() is None
+
+    def failure_message(self, started: bool) -> str:
+        # No mostrar stderr de FFmpeg. Puede incluir la dirección temporal de Arlo.
+        if self._expired:
+            return "Video sin imágenes durante 15 s." if started else "Sin primera imagen después de 25 s."
+        if self._process.poll() is not None:
+            return "Se cerró la transmisión de video." if started else "Se cerró la transmisión sin entregar video."
+        return "No se pudo leer la imagen de video."
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        stream = self._process.stdout
+        if stream is None or stream.readline(4) != b"P6\n":
+            return False, None
+        size = stream.readline(32).split()
+        if len(size) != 2 or stream.readline(5) != b"255\n":
+            return False, None
+        width, height = map(int, size)
+        if not (0 < width <= MAX_FRAME_EDGE and 0 < height <= 4096):
+            return False, None
+        data = stream.read(width * height * 3)
+        if len(data) != width * height * 3:
+            return False, None
+        self._deadline = time.monotonic() + 15
+        rgb = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
+        return True, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+    def release(self) -> None:
+        self._closed.set()
+        self.interrupt()
+        if self._process.stdout:
+            self._process.stdout.close()
+        try:
+            self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
+
 class VideoWorker:
     """Lee un stream en segundo plano y conserva solamente el cuadro más nuevo."""
 
@@ -75,6 +157,7 @@ class VideoWorker:
     ) -> None:
         self.key = key
         self.frames = LatestFrame()
+        self._secure_capture: SecureVideoCapture | None = None
         self._source_factory = source_factory
         self._status_callback = status_callback
         self._stop = threading.Event()
@@ -89,6 +172,9 @@ class VideoWorker:
 
     def request_stop(self) -> None:
         self._stop.set()
+        capture = self._secure_capture
+        if capture:
+            capture.interrupt()
 
     def stop(self) -> None:
         self.request_stop()
@@ -101,16 +187,17 @@ class VideoWorker:
     def _wait(self, seconds: float) -> bool:
         return self._stop.wait(seconds)
 
-    def _open(self, source: str) -> cv2.VideoCapture:
-        base_params = [
-            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-            15_000,
-            cv2.CAP_PROP_READ_TIMEOUT_MSEC,
-            12_000,
-        ]
+    def _open(self, source: str) -> cv2.VideoCapture | SecureVideoCapture:
+        if source.lower().startswith("rtsps://"):
+            self._secure_capture = SecureVideoCapture(source, self._stop)
+            return self._secure_capture
         try:
+            base_params = [
+                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 15_000,
+                cv2.CAP_PROP_READ_TIMEOUT_MSEC, 12_000,
+            ]
             return cv2.VideoCapture(source, cv2.CAP_FFMPEG, base_params)
-        except TypeError:
+        except (AttributeError, TypeError):
             fallback = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
             fallback.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             return fallback
@@ -118,25 +205,29 @@ class VideoWorker:
     def _run(self) -> None:
         retry = 0
         while not self._stop.is_set():
-            capture: cv2.VideoCapture | None = None
+            capture: cv2.VideoCapture | SecureVideoCapture | None = None
+            first_frame = None
+            frame_count = 0
+            last_publish = 0.0
             try:
                 self._status("waiting", "Solicitando video…")
                 source = self._source_factory()
                 if not source:
                     raise ValueError("No hay una dirección de video configurada.")
 
+                if self._stop.is_set():
+                    break
                 capture = self._open(source)
                 if not capture.isOpened():
                     raise ConnectionError("No se pudo abrir el stream.")
 
-                retry = 0
                 failures = 0
-                last_publish = 0.0
-                self._status("online", "EN VIVO")
-
                 while not self._stop.is_set():
                     ok, frame = capture.read()
                     if not ok or frame is None:
+                        if isinstance(capture, SecureVideoCapture):
+                            # EOF o una imagen PPM incompleta: la tubería no se puede reutilizar.
+                            raise ConnectionError(capture.failure_message(first_frame is not None))
                         failures += 1
                         if failures >= 4:
                             raise ConnectionError("El stream dejó de responder.")
@@ -146,7 +237,7 @@ class VideoWorker:
 
                     failures = 0
                     now = time.monotonic()
-                    if now - last_publish >= 1 / DISPLAY_FPS:
+                    if isinstance(capture, SecureVideoCapture) or now - last_publish >= 1 / DISPLAY_FPS:
                         height, width = frame.shape[:2]
                         longest = max(width, height)
                         if longest > MAX_FRAME_EDGE:
@@ -157,11 +248,34 @@ class VideoWorker:
                                 interpolation=cv2.INTER_AREA,
                             )
                         self.frames.put(frame)
+                        frame_count += 1
+                        if first_frame is None:
+                            first_frame = now
+                            self._status("online", "EN VIVO")
+                        elif now - first_frame >= 30:
+                            retry = 0
                         last_publish = now
             except Exception as exc:
+                if capture is not None:
+                    capture.release()
+                    capture = None
+                if self._stop.is_set():
+                    break
                 retry += 1
-                delay = int(getattr(exc, "retry_after", min(4 + retry * 2, 20)))
+                # Las URL de video pueden caducar con la sesión de Arlo todavía válida.
+                # Un corte breve no debe acumular la espera de una cámara sin señal.
+                delay = min(4 + retry * 2, 20)
+                if self.key.startswith("arlo") and first_frame is not None:
+                    if last_publish - first_frame >= 30:
+                        delay = 1
+                    elif frame_count >= 8:
+                        retry = 0
+                        delay = 4
+                delay = int(getattr(exc, "retry_after", delay))
                 message = str(exc).strip() or "Conexión interrumpida."
+                if getattr(self._source_factory, "unavailable", False):
+                    message = "Arlo indica que la cámara está desconectada."
+                    delay = max(delay, 60)
                 self._status("error", f"{message} Reintento en {delay} s.")
                 invalidate = getattr(self._source_factory, "invalidate", None)
                 if callable(invalidate):
@@ -172,6 +286,7 @@ class VideoWorker:
                 if self._wait(delay):
                     break
             finally:
+                self._secure_capture = None
                 if capture is not None:
                     capture.release()
 
